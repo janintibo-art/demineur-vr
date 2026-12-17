@@ -6,7 +6,7 @@ extends Node3D
 signal pressed(id: String)
 
 const W := 2.0
-const H := 1.5
+const H := 1.8
 
 var _buttons: Array[Dictionary] = []
 var _hover := -1

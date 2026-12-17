@@ -12,6 +12,8 @@ enum ToolKind { PIOCHE, MARTEAU }
 const MOVE_SPEED := 2.6
 const SNAP_ANGLE := deg_to_rad(30.0)
 const EYE_HEIGHT := 1.7
+const SEAT_OFFSET := 0.5
+const TELEPORT_RANGE := 10.0
 
 var board: Board
 var menu: Menu3D
@@ -27,6 +29,16 @@ var _laser: MeshInstance3D
 var _target_ring: MeshInstance3D
 var _wrist: Label3D
 var _snap_ready := true
+var move_mode := "fluide"
+var seated := false
+var vignette_on := true
+var _vignette: MeshInstance3D
+var _vignette_mat: ShaderMaterial
+var _comfort := 0.0
+var _tele_aiming := false
+var _tele_ok := false
+var _tele_target := Vector3.ZERO
+var _tele_ring: MeshInstance3D
 
 # Bureau
 var body: Node3D
@@ -130,6 +142,28 @@ func _build_xr() -> void:
 	_target_ring = _make_target_ring()
 	add_child(_target_ring)
 
+	_vignette = MeshInstance3D.new()
+	var vs := SphereMesh.new()
+	vs.radius = 0.25
+	vs.height = 0.5
+	vs.radial_segments = 32
+	vs.rings = 16
+	_vignette_mat = ShaderMaterial.new()
+	_vignette_mat.shader = load("res://shaders/vignette.gdshader")
+	_vignette_mat.render_priority = 100
+	vs.material = _vignette_mat
+	_vignette.mesh = vs
+	_vignette.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_vignette.visible = false
+	xr_camera.add_child(_vignette)
+	_tele_ring = _make_target_ring()
+	var tmat := StandardMaterial3D.new()
+	tmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tmat.albedo_color = Color(0.3, 1.6, 2.0)
+	(_tele_ring.mesh as TorusMesh).material = tmat
+	_tele_ring.scale = Vector3(0.7, 0.3, 0.7)
+	add_child(_tele_ring)
+
 	_wrist = Label3D.new()
 	_wrist.font_size = 48
 	_wrist.pixel_size = 0.0007
@@ -191,11 +225,15 @@ func _on_left_button(btn: String) -> void:
 func _xr_process(delta: float) -> void:
 	# Deplacement au joystick gauche
 	var stick := left.get_vector2("primary")
-	if stick.length() > 0.15:
+	var moving := 0.0
+	if move_mode == "teleport":
+		_teleport_process(stick)
+	elif stick.length() > 0.15:
 		var f := forward_flat()
 		var r := f.cross(Vector3.UP)
 		var move := (r * stick.x + f * stick.y) * MOVE_SPEED * delta
 		origin.global_position += move
+		moving = stick.length()
 	# Rotation par crans au joystick droit
 	var rs := right.get_vector2("primary")
 	if _snap_ready and absf(rs.x) > 0.65:
@@ -207,9 +245,11 @@ func _xr_process(delta: float) -> void:
 		t = Transform3D(Basis(Vector3.UP, angle), Vector3.ZERO) * t
 		t.origin += pivot
 		origin.global_transform = t
+		_comfort = 1.0
 	elif absf(rs.x) < 0.3:
 		_snap_ready = true
 	_clamp_and_follow_floor(origin, xr_camera.global_position, delta)
+	_update_vignette(moving, delta)
 
 	# Laser de la main gauche
 	var from := left.global_position
@@ -231,6 +271,58 @@ func _xr_process(delta: float) -> void:
 
 	var t_sec := int(board.elapsed())
 	_wrist.text = "Mines : %d\n%02d:%02d\n%s" % [board.mines_left(), t_sec / 60, t_sec % 60, _tool_name()]
+
+
+## Teleportation : pousser le joystick gauche vers l'avant pour viser, relacher pour y aller.
+func _teleport_process(stick: Vector2) -> void:
+	if stick.y > 0.6:
+		_tele_aiming = true
+		var from := left.global_position
+		var dir := -left.global_transform.basis.z
+		_tele_ok = false
+		if dir.y < -0.05:
+			var p := _plane_hit(from, dir, 0.0)
+			var flat := Vector2(p.x - from.x, p.z - from.z)
+			if flat.length() <= TELEPORT_RANGE:
+				var lim_x := board.size_x() * 0.5 + 2.2
+				var lim_z := board.size_z() * 0.5 + 2.2
+				p.x = clampf(p.x, -lim_x, lim_x)
+				p.z = clampf(p.z, -lim_z, lim_z)
+				var c := board.cell_at(p)
+				p.y = board.top_height(c) if c.x >= 0 else 0.0
+				_tele_target = p
+				_tele_ok = true
+		_tele_ring.visible = _tele_ok
+		if _tele_ok:
+			_tele_ring.global_position = _tele_target + Vector3(0, 0.05, 0)
+	elif _tele_aiming and stick.length() < 0.3:
+		_tele_aiming = false
+		_tele_ring.visible = false
+		if _tele_ok:
+			var cam := xr_camera.global_position
+			origin.global_position += Vector3(_tele_target.x - cam.x, 0, _tele_target.z - cam.z)
+			_comfort = 1.0
+			left.trigger_haptic_pulse("haptic", 0.0, 0.3, 0.05, 0.0)
+
+
+func _update_vignette(moving: float, delta: float) -> void:
+	if _vignette == null:
+		return
+	var target := clampf(moving, 0.0, 1.0)
+	_comfort = maxf(target, _comfort - delta * 3.0)
+	var strength := _comfort if vignette_on else 0.0
+	_vignette.visible = strength > 0.01
+	_vignette_mat.set_shader_parameter("strength", strength)
+
+
+## Options de confort venant du menu.
+func apply_options(d: Dictionary) -> void:
+	move_mode = str(d.get("deplacement", "fluide"))
+	seated = bool(d.get("assis", false))
+	vignette_on = bool(d.get("vignette", true))
+	if _tele_ring:
+		_tele_ring.visible = false
+	_tele_aiming = false
 
 
 func _place_laser(from: Vector3, to: Vector3) -> void:
@@ -333,6 +425,21 @@ func desktop_aim() -> Vector2i:
 	return _aim_cell(from, dir)
 
 
+## Chiffre revele vise au centre de l'ecran (pour casser ses voisins).
+func desktop_aim_number() -> Vector2i:
+	var from := head.global_position
+	var dir := -head.global_transform.basis.z
+	if dir.y > -0.02:
+		return Vector2i(-1, -1)
+	var p := _plane_hit(from, dir, -Board.TILE_H)
+	if from.distance_to(p) > 14.0:
+		return Vector2i(-1, -1)
+	var c := board.cell_at(p)
+	if c.x < 0 or not board.revealed[board.idx(c)] or board.adj[board.idx(c)] == 0:
+		return Vector2i(-1, -1)
+	return c
+
+
 func desktop_flag() -> void:
 	var c := desktop_aim()
 	if c.x >= 0:
@@ -351,7 +458,12 @@ func desktop_swing() -> void:
 		if c.x >= 0:
 			var p := board.cell_center(c)
 			Fx.sparks(self, p + Vector3(0, 0.05, 0))
-			board.hit(c, 2))
+			board.hit(c, 2)
+		else:
+			var n := desktop_aim_number()
+			if n.x >= 0:
+				Fx.sparks(self, board.cell_center(n) + Vector3(0, -0.35, 0))
+				board.chord(n))
 	tw.tween_property(_tool_root, "rotation_degrees", Vector3(10, 10, 0), 0.25)
 	tw.tween_callback(func() -> void: _swinging = false)
 
@@ -379,6 +491,12 @@ func _desktop_process(delta: float) -> void:
 	_set_highlight(c)
 	# Marteau-piqueur : maintenir le clic gauche
 	if tool == ToolKind.MARTEAU:
+		if _mouse_held and c.x < 0 and _hit_cooldown <= 0.0:
+			var nb := desktop_aim_number()
+			if nb.x >= 0:
+				_hit_cooldown = 0.6
+				board.chord(nb)
+		_hit_cooldown = maxf(0.0, _hit_cooldown - delta)
 		if _mouse_held and c.x >= 0:
 			_tool_root.position = Vector3(0.38, -0.42, -0.55) + Vector3(_rng.randf_range(-0.01, 0.01), _rng.randf_range(-0.015, 0.015), 0)
 			_drill_on(board.cell_center(c))
@@ -413,6 +531,8 @@ func _clamp_and_follow_floor(node: Node3D, head_pos: Vector3, delta: float) -> v
 	p.z = hz - off.z
 	var c := board.cell_at(Vector3(hx, 0, hz))
 	var target_y := board.top_height(c) if c.x >= 0 else 0.0
+	if xr_mode and seated:
+		target_y += SEAT_OFFSET
 	p.y = lerpf(p.y, target_y, minf(1.0, delta * 8.0))
 	node.global_position = p
 
@@ -481,9 +601,16 @@ func _tool_process(delta: float, ctrl: XRController3D) -> void:
 	var top := board.top_height(c) if c.x >= 0 else 0.0
 	var touching := c.x >= 0 and tip.y < top + 0.06 and not board.revealed[board.idx(c)]
 
+	var on_number := c.x >= 0 and board.revealed[board.idx(c)] and board.adj[board.idx(c)] > 0 and tip.y < top + 0.06
+
 	if tool == ToolKind.PIOCHE:
 		var entering := prev.y >= top + 0.06
-		if touching and entering and _hit_cooldown <= 0.0:
+		if on_number and entering and _hit_cooldown <= 0.0 and vel.length() > 1.2:
+			_hit_cooldown = 0.3
+			Fx.sparks(self, tip, 12)
+			ctrl.trigger_haptic_pulse("haptic", 0.0, 0.7, 0.08, 0.0)
+			board.chord(c)
+		elif touching and entering and _hit_cooldown <= 0.0:
 			var speed := vel.length()
 			if speed > 1.2:
 				_hit_cooldown = 0.25
@@ -499,7 +626,11 @@ func _tool_process(delta: float, ctrl: XRController3D) -> void:
 			ctrl.trigger_haptic_pulse("haptic", 0.0, 0.25 if not touching else 0.8, 0.05, 0.0)
 			_drill_on(tip)
 			var near := c.x >= 0 and tip.y < top + 0.15 and not board.revealed[board.idx(c)]
-			if near:
+			if on_number and _hit_cooldown <= 0.0:
+				_hit_cooldown = 0.6
+				Fx.sparks(self, tip, 10)
+				board.chord(c)
+			elif near:
 				_drill_time += delta
 				if _drill_time > 0.35:
 					_drill_time = 0.0

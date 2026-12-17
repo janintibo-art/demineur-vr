@@ -335,6 +335,52 @@ func hit(c: Vector2i, damage: int) -> bool:
 	return true
 
 
+## Coup sur un chiffre deja revele : si autant de drapeaux que le chiffre
+## l'entourent, toutes les autres cases voisines cassent d'un coup.
+## Renvoie true si quelque chose a casse.
+func chord(c: Vector2i) -> bool:
+	if not in_bounds(c) or not is_playing():
+		return false
+	var i := idx(c)
+	if not revealed[i] or adj[i] == 0:
+		return false
+	var flags_around := 0
+	var hidden: Array[Vector2i] = []
+	for n in neighbors(c):
+		var j := idx(n)
+		if flagged[j]:
+			flags_around += 1
+		elif not revealed[j]:
+			hidden.append(n)
+	if hidden.is_empty():
+		return false
+	if flags_around != adj[i]:
+		# Pas le bon nombre de drapeaux : les voisines tremblent, rien ne casse
+		Sfx.play("pioche", cell_center(c), -8.0, 0.7)
+		for n in hidden:
+			_shake_tile(idx(n))
+		return false
+	for n in hidden:
+		if not is_playing():
+			break
+		var j := idx(n)
+		if not revealed[j]:
+			hp[j] = 0
+			_break(n)
+	return true
+
+
+func _shake_tile(i: int) -> void:
+	var base := _tile_xf[i]
+	var tw := _dynamic.create_tween()
+	tw.tween_method(func(t: float) -> void:
+		if revealed[i]:
+			return
+		var off := Vector3(sin(t * 40.0) * 0.04 * (1.0 - t), 0, 0)
+		_tiles_mm.set_instance_transform(i, Transform3D(base.basis, base.origin + off)),
+		0.0, 1.0, 0.35)
+
+
 func _break(c: Vector2i) -> void:
 	var i := idx(c)
 	if mine[i]:

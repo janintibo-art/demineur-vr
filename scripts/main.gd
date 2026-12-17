@@ -42,6 +42,7 @@ func _ready() -> void:
 	player = Player.new()
 	add_child(player)
 	player.setup(board, xr_mode)
+	player.apply_options(settings)
 	player.restart_requested.connect(_new_game)
 	player.menu_requested.connect(_toggle_menu)
 	player.tool_changed.connect(func(_n: String) -> void: _refresh())
@@ -223,29 +224,34 @@ func _close_menu() -> void:
 
 func _build_menu() -> void:
 	menu.clear()
-	menu.add_label("DEMINEUR GEANT", Vector2(0, 0.6), 72)
-	menu.add_label("Difficulte", Vector2(0, 0.44), 40, Color(0.8, 0.8, 0.9))
+	menu.add_label("DEMINEUR GEANT", Vector2(0, 0.75), 72)
+	menu.add_label("Difficulte", Vector2(0, 0.59), 40, Color(0.8, 0.8, 0.9))
 	var xs := [-0.72, -0.24, 0.24, 0.72]
 	for i in Themes.DIFFICULTIES.size():
 		var d: Dictionary = Themes.DIFFICULTIES[i]
 		var txt := "%s %dx%d\n%d mines" % [d["nom"], d["w"], d["h"], d["mines"]]
-		menu.add_button("diff_%d" % i, txt, Vector2(xs[i], 0.3), Vector2(0.46, 0.17), "selected" if i == int(settings["difficulte"]) else "normal", 30)
-	menu.add_label("Decor", Vector2(0, 0.13), 40, Color(0.8, 0.8, 0.9))
+		menu.add_button("diff_%d" % i, txt, Vector2(xs[i], 0.45), Vector2(0.46, 0.17), "selected" if i == int(settings["difficulte"]) else "normal", 30)
+	menu.add_label("Decor", Vector2(0, 0.28), 40, Color(0.8, 0.8, 0.9))
 	for i in Themes.LIST.size():
 		var t: Dictionary = Themes.LIST[i]
-		menu.add_button("decor_%d" % i, t["court"], Vector2(xs[i], 0.01), Vector2(0.46, 0.13), "selected" if i == _theme else "normal", 34)
-	menu.add_button("new", "Nouvelle partie", Vector2(-0.48, -0.22), Vector2(0.9, 0.17))
+		menu.add_button("decor_%d" % i, t["court"], Vector2(xs[i], 0.16), Vector2(0.46, 0.13), "selected" if i == _theme else "normal", 34)
+	menu.add_button("new", "Nouvelle partie", Vector2(-0.48, -0.06), Vector2(0.9, 0.17))
 	var in_game := board.state == Board.State.PLAYING
 	if in_game:
-		menu.add_button("close", "Continuer la partie", Vector2(0.48, -0.22), Vector2(0.9, 0.17), "normal", 34)
+		menu.add_button("close", "Continuer la partie", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
 	elif SaveData.has_game():
-		menu.add_button("resume", "Reprendre la sauvegarde", Vector2(0.48, -0.22), Vector2(0.9, 0.17), "normal", 34)
+		menu.add_button("resume", "Reprendre la sauvegarde", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
 	else:
-		menu.add_button("close", "Fermer le menu", Vector2(0.48, -0.22), Vector2(0.9, 0.17), "normal", 34)
-	menu.add_button("music", "Musique : %s" % ("oui" if settings["musique"] else "non"), Vector2(-0.48, -0.45), Vector2(0.9, 0.14))
-	menu.add_button("quit", "Quitter le jeu", Vector2(0.48, -0.45), Vector2(0.9, 0.14))
+		menu.add_button("close", "Fermer le menu", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
+	menu.add_label("Options", Vector2(0, -0.22), 40, Color(0.8, 0.8, 0.9))
+	var ox := [-0.64, 0.0, 0.64]
+	menu.add_button("opt_move", "Deplacement :\n%s" % ("teleportation" if settings["deplacement"] == "teleport" else "fluide"), Vector2(ox[0], -0.35), Vector2(0.6, 0.17), "normal", 30)
+	menu.add_button("opt_seat", "Position :\n%s" % ("assis" if settings["assis"] else "debout"), Vector2(ox[1], -0.35), Vector2(0.6, 0.17), "normal", 30)
+	menu.add_button("opt_vig", "Anti-nausee :\n%s" % ("oui" if settings["vignette"] else "non"), Vector2(ox[2], -0.35), Vector2(0.6, 0.17), "normal", 30)
+	menu.add_button("music", "Musique : %s" % ("oui" if settings["musique"] else "non"), Vector2(-0.48, -0.56), Vector2(0.9, 0.14))
+	menu.add_button("quit", "Quitter le jeu", Vector2(0.48, -0.56), Vector2(0.9, 0.14))
 	var hint := "Gachette gauche : choisir   |   Menu : ouvrir / fermer" if xr_mode else "Clic gauche : choisir   |   Echap : ouvrir / fermer"
-	menu.add_label(hint, Vector2(0, -0.64), 30, Color(0.7, 0.7, 0.8))
+	menu.add_label(hint, Vector2(0, -0.76), 30, Color(0.7, 0.7, 0.8))
 	menu.scores_label.text = SaveData.scores_text(int(settings["difficulte"]))
 
 
@@ -266,6 +272,16 @@ func _on_menu(id: String) -> void:
 		_resume_saved()
 	elif id == "close":
 		_close_menu()
+	elif id.begins_with("opt_"):
+		if id == "opt_move":
+			settings["deplacement"] = "fluide" if settings["deplacement"] == "teleport" else "teleport"
+		elif id == "opt_seat":
+			settings["assis"] = not bool(settings["assis"])
+		elif id == "opt_vig":
+			settings["vignette"] = not bool(settings["vignette"])
+		SaveData.save_settings(settings)
+		player.apply_options(settings)
+		_build_menu()
 	elif id == "music":
 		settings["musique"] = not bool(settings["musique"])
 		SaveData.save_settings(settings)
@@ -319,9 +335,9 @@ func _build_panels() -> void:
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	help.rotation_degrees = Vector3(0, 55, 0)
 	if xr_mode:
-		help.text = "COMMANDES\nMain droite : pioche (frappe le sol)\n  B : pioche / marteau-piqueur\n  Gachette : marteau-piqueur\n  Joystick : tourner\nMain gauche : vise une case\n  Gachette : drapeau\n  Joystick : avancer\nMenu : menu du jeu"
+		help.text = "COMMANDES\nMain droite : pioche (frappe le sol,\n  frappe un chiffre = casse ses voisins)\n  B : pioche / marteau-piqueur\n  Gachette : marteau-piqueur\n  Joystick : tourner\nMain gauche : vise une case\n  Gachette : drapeau\n  Joystick : avancer (ou teleport)\nMenu : menu du jeu"
 	else:
-		help.text = "COMMANDES (mode bureau)\nClic gauche : casser\nClic droit : drapeau\nZQSD / WASD : marcher\nTab : changer d'outil\nR : nouvelle partie\nEchap : menu"
+		help.text = "COMMANDES (mode bureau)\nClic gauche : casser\n  (sur un chiffre : casse ses voisins)\nClic droit : drapeau\nZQSD / WASD : marcher\nTab : changer d'outil\nR : nouvelle partie\nEchap : menu"
 	add_child(help)
 
 

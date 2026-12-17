@@ -32,6 +32,9 @@ static func load_settings() -> Dictionary:
 		"difficulte": int(d.get("difficulte", 1)),
 		"decor": int(d.get("decor", 0)),
 		"musique": bool(d.get("musique", true)),
+		"deplacement": str(d.get("deplacement", "fluide")),
+		"assis": bool(d.get("assis", false)),
+		"vignette": bool(d.get("vignette", true)),
 	}
 
 
