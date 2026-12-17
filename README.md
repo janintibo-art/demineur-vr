@@ -21,7 +21,9 @@ passages sont bouchés par un mur-démineur de 8×3 cases : résous-le (pioche,
 marteau-piqueur, drapeaux, comme au sol) et il s'enfonce dans le sol pour te
 laisser passer. Si une mine saute : +30 secondes et le mur se reconstruit.
 Plus la difficulté est haute, plus le labyrinthe est grand (5×5 à 11×11 salles)
-et plus il y a de murs. Les meilleurs temps sont rangés à part. Un labyrinthe
+et plus il y a de murs. Le niveau Géant (17×17 salles) a 22 murs de 4 rangées,
+dont 8 faux murs qui bouchent des culs-de-sac, et chaque mine coûte
+45 secondes. Les meilleurs temps sont rangés à part. Un labyrinthe
 n'est pas sauvegardé en cours de route.
 
 ## Commandes VR (Quest ou casque PC)

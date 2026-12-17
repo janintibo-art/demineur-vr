@@ -127,6 +127,7 @@ func _new_game() -> void:
 	_panel_root.visible = true
 	help.visible = true
 	SaveData.delete_game()
+	settings["difficulte"] = mini(int(settings["difficulte"]), Themes.DIFFICULTIES.size() - 1)
 	_apply_difficulty(int(settings["difficulte"]))
 	_set_theme(int(settings["decor"]))
 	board.reset()
@@ -297,13 +298,18 @@ func _build_menu() -> void:
 	menu.add_button("mode_labyrinthe", "Mode Labyrinthe", Vector2(0.48, 0.71), Vector2(0.9, 0.13), "selected" if lab else "normal", 36)
 	menu.add_label("Difficulte", Vector2(0, 0.57), 40, Color(0.8, 0.8, 0.9))
 	var xs := [-0.72, -0.24, 0.24, 0.72]
-	for i in Themes.DIFFICULTIES.size():
-		var d: Dictionary = Themes.DIFFICULTIES[i]
-		var txt := "%s %dx%d\n%d mines" % [d["nom"], d["w"], d["h"], d["mines"]]
-		if lab:
+	if lab:
+		# 5 niveaux en labyrinthe (avec le Geant)
+		var xs5 := [-0.76, -0.38, 0.0, 0.38, 0.76]
+		for i in Maze.SIZES.size():
 			var ms: Dictionary = Maze.SIZES[i]
-			txt = "%s %dx%d\n%d murs" % [d["nom"], ms["n"], ms["n"], ms["portes"]]
-		menu.add_button("diff_%d" % i, txt, Vector2(xs[i], 0.43), Vector2(0.46, 0.17), "selected" if i == int(settings["difficulte"]) else "normal", 30)
+			var txt5 := "%s %dx%d\n%d murs" % [ms["nom"], ms["n"], ms["n"], int(ms["portes"]) + int(ms.get("leurres", 0))]
+			menu.add_button("diff_%d" % i, txt5, Vector2(xs5[i], 0.43), Vector2(0.37, 0.17), "selected" if i == int(settings["difficulte"]) else "normal", 26)
+	else:
+		for i in Themes.DIFFICULTIES.size():
+			var d: Dictionary = Themes.DIFFICULTIES[i]
+			var txt := "%s %dx%d\n%d mines" % [d["nom"], d["w"], d["h"], d["mines"]]
+			menu.add_button("diff_%d" % i, txt, Vector2(xs[i], 0.43), Vector2(0.46, 0.17), "selected" if i == int(settings["difficulte"]) else "normal", 30)
 	menu.add_label("Decor", Vector2(0, 0.27), 40, Color(0.8, 0.8, 0.9))
 	for i in Themes.LIST.size():
 		var t: Dictionary = Themes.LIST[i]
@@ -329,6 +335,7 @@ func _build_menu() -> void:
 	menu.add_label(hint, Vector2(0, -0.82), 30, Color(0.7, 0.7, 0.8))
 	var dname: String = Themes.difficulty(int(settings["difficulte"]))["nom"]
 	if lab:
+		dname = Maze.SIZES[clampi(int(settings["difficulte"]), 0, Maze.SIZES.size() - 1)]["nom"]
 		menu.scores_label.text = SaveData.scores_text("laby_%d" % int(settings["difficulte"]), "Labyrinthe %s" % dname)
 	else:
 		menu.scores_label.text = SaveData.scores_text(str(int(settings["difficulte"])), "Niveau %s" % dname)
@@ -347,6 +354,8 @@ func _on_menu(id: String) -> void:
 		_build_menu()
 	elif id.begins_with("mode_"):
 		settings["mode"] = id.substr(5)
+		if settings["mode"] == "classique":
+			settings["difficulte"] = mini(int(settings["difficulte"]), Themes.DIFFICULTIES.size() - 1)
 		SaveData.save_settings(settings)
 		_build_menu()
 	elif id == "new":
@@ -622,5 +631,24 @@ func _maze_part() -> void:
 	player.set_view(maze.exit_pos + Vector3(2.0, 6.5, 2.6), maze.exit_pos + Vector3(0, 1.0, 0))
 	await _wait(0.5)
 	await _shot("15_sortie_atteinte")
+
+	# Labyrinthe geant
+	await _wait(1.0)
+	settings["difficulte"] = 4
+	settings["decor"] = 3
+	_new_game()
+	await _wait(2.0)
+	print("Test geant : murs=", maze.total_gates, " actifs=", maze.active_gates().size(), " rangees=", maze.gate_rows)
+	var gg: Board = maze.active_gates()[0]
+	var fg := gg.global_position + gg.global_transform.basis.y.normalized() * 4.8
+	player.set_view(Vector3(fg.x, 1.8, fg.z), gg.global_position)
+	await _wait(0.5)
+	gg.hit(Vector2i(3, 2), 2)
+	await _wait(1.5)
+	await _shot("16_geant_mur")
+	var hg := maze.half_size()
+	player.set_view(Vector3(hg.x * 0.9, hg.x * 0.75, hg.y * 1.25), Vector3(0, -4, 0))
+	await _wait(0.8)
+	await _shot("17_geant_vue")
 	settings["mode"] = "classique"
 	get_tree().quit()

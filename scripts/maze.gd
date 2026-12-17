@@ -9,18 +9,24 @@ signal finished
 
 const PITCH := 7.0          ## distance entre deux centres de salles
 const WALL_T := 0.6         ## epaisseur des murs
-const WALL_H := 3.4         ## hauteur des murs
 const GATE_COLS := 8
-const GATE_ROWS := 3
 const GATE_CELL := 0.8
 const GATE_TILE := 0.3
 
 const SIZES := [
-	{"n": 5, "portes": 3, "mines": 4},
-	{"n": 7, "portes": 5, "mines": 5},
-	{"n": 9, "portes": 7, "mines": 6},
-	{"n": 11, "portes": 9, "mines": 7},
+	{"nom": "Facile", "n": 5, "portes": 3, "mines": 4},
+	{"nom": "Moyen", "n": 7, "portes": 5, "mines": 5},
+	{"nom": "Difficile", "n": 9, "portes": 7, "mines": 6},
+	{"nom": "Expert", "n": 11, "portes": 9, "mines": 7},
+	## Geant : beaucoup plus grand, murs de 4 rangees plus minés,
+	## faux murs dans les culs-de-sac et penalite plus lourde.
+	{"nom": "Geant", "n": 17, "portes": 14, "mines": 8, "rangs": 4, "leurres": 8, "penalite": 45.0},
 ]
+
+var wall_h := 3.4            ## hauteur des murs
+var gate_rows := 3
+var penalty_per_mine := 30.0
+var _decoys := 0
 
 var n := 7
 var gates: Array[Board] = []
@@ -46,6 +52,10 @@ func setup(difficulty: int, theme_index: int) -> void:
 	n = int(s["n"])
 	total_gates = int(s["portes"])
 	_mines = int(s["mines"])
+	gate_rows = int(s.get("rangs", 3))
+	_decoys = int(s.get("leurres", 0))
+	penalty_per_mine = float(s.get("penalite", 30.0))
+	wall_h = 3.4 if gate_rows <= 3 else 4.2
 	_vein = Themes.theme(theme_index)["veins"]
 	_wall_mat = ShaderMaterial.new()
 	_wall_mat.shader = load("res://shaders/rock.gdshader")
@@ -124,6 +134,35 @@ func _ready() -> void:
 		at = clampi(at, 1, path.size() - 1)
 		gate_edges[_key(path[at - 1], path[at])] = [path[at - 1], path[at]]
 
+	# Faux murs : bouchent des culs-de-sac, inutile de les casser
+	var spare: Array[String] = []
+	for key in open_e:
+		if not gate_edges.has(key):
+			spare.append(key)
+	var path_set := {}
+	for c in path:
+		path_set[c] = true
+	var decoy_count := 0
+	while decoy_count < _decoys and not spare.is_empty():
+		var key: String = spare.pop_at(_rng.randi_range(0, spare.size() - 1))
+		var parts := key.split("|")
+		var pa := parts[0].split(",")
+		var pb := parts[1].split(",")
+		var ca := Vector2i(int(pa[0]), int(pa[1]))
+		var cb := Vector2i(int(pb[0]), int(pb[1]))
+		# Ni sur le chemin, ni juste a cote du depart
+		if path_set.has(ca) and path_set.has(cb):
+			continue
+		if ca == start or cb == start:
+			continue
+		# La porte regarde la salle la plus proche du depart
+		if dist[cb] < dist[ca]:
+			gate_edges[key] = [cb, ca]
+		else:
+			gate_edges[key] = [ca, cb]
+		decoy_count += 1
+	total_gates = count + decoy_count
+
 	_build_floor()
 	_build_walls(open_e, gate_edges)
 	for key in gate_edges:
@@ -162,20 +201,20 @@ func _build_walls(open_e: Dictionary, gate_edges: Dictionary) -> void:
 			var c := room_center(x, y)
 			# mur est
 			if x == n - 1 or not open_e.has(_key(Vector2i(x, y), Vector2i(x + 1, y))):
-				boxes.append(AABB(Vector3(c.x + PITCH * 0.5 - WALL_T * 0.5, 0, c.z - PITCH * 0.5), Vector3(WALL_T, WALL_H, PITCH)))
+				boxes.append(AABB(Vector3(c.x + PITCH * 0.5 - WALL_T * 0.5, 0, c.z - PITCH * 0.5), Vector3(WALL_T, wall_h, PITCH)))
 			# mur sud
 			if y == n - 1 or not open_e.has(_key(Vector2i(x, y), Vector2i(x, y + 1))):
-				boxes.append(AABB(Vector3(c.x - PITCH * 0.5, 0, c.z + PITCH * 0.5 - WALL_T * 0.5), Vector3(PITCH, WALL_H, WALL_T)))
+				boxes.append(AABB(Vector3(c.x - PITCH * 0.5, 0, c.z + PITCH * 0.5 - WALL_T * 0.5), Vector3(PITCH, wall_h, WALL_T)))
 			if x == 0:
-				boxes.append(AABB(Vector3(-half - WALL_T * 0.5, 0, c.z - PITCH * 0.5), Vector3(WALL_T, WALL_H, PITCH)))
+				boxes.append(AABB(Vector3(-half - WALL_T * 0.5, 0, c.z - PITCH * 0.5), Vector3(WALL_T, wall_h, PITCH)))
 			if y == 0:
-				boxes.append(AABB(Vector3(c.x - PITCH * 0.5, 0, -half - WALL_T * 0.5), Vector3(PITCH, WALL_H, WALL_T)))
+				boxes.append(AABB(Vector3(c.x - PITCH * 0.5, 0, -half - WALL_T * 0.5), Vector3(PITCH, wall_h, WALL_T)))
 	# Poteaux aux coins pour boucher les jointures
 	for y in n + 1:
 		for x in n + 1:
 			var px := -half + x * PITCH
 			var pz := -half + y * PITCH
-			boxes.append(AABB(Vector3(px - WALL_T * 0.5, 0, pz - WALL_T * 0.5), Vector3(WALL_T, WALL_H + 0.2, WALL_T)))
+			boxes.append(AABB(Vector3(px - WALL_T * 0.5, 0, pz - WALL_T * 0.5), Vector3(WALL_T, wall_h + 0.2, WALL_T)))
 	# Linteaux au-dessus des portes-demineurs, et cotes de la porte
 	var gate_w := GATE_COLS * GATE_CELL
 	for key in gate_edges:
@@ -183,14 +222,14 @@ func _build_walls(open_e: Dictionary, gate_edges: Dictionary) -> void:
 		var a: Vector2i = pair[0]
 		var b: Vector2i = pair[1]
 		var mid := (room_center(a.x, a.y) + room_center(b.x, b.y)) * 0.5
-		var gh := GATE_ROWS * GATE_CELL + 0.1
+		var gh := gate_rows * GATE_CELL + 0.1
 		if a.y == b.y:
-			boxes.append(AABB(Vector3(mid.x - WALL_T * 0.5, gh, mid.z - PITCH * 0.5), Vector3(WALL_T, WALL_H - gh, PITCH)))
+			boxes.append(AABB(Vector3(mid.x - WALL_T * 0.5, gh, mid.z - PITCH * 0.5), Vector3(WALL_T, wall_h - gh, PITCH)))
 			var side := (PITCH - gate_w) * 0.5
 			boxes.append(AABB(Vector3(mid.x - WALL_T * 0.5, 0, mid.z - PITCH * 0.5), Vector3(WALL_T, gh, side)))
 			boxes.append(AABB(Vector3(mid.x - WALL_T * 0.5, 0, mid.z + PITCH * 0.5 - side), Vector3(WALL_T, gh, side)))
 		else:
-			boxes.append(AABB(Vector3(mid.x - PITCH * 0.5, gh, mid.z - WALL_T * 0.5), Vector3(PITCH, WALL_H - gh, WALL_T)))
+			boxes.append(AABB(Vector3(mid.x - PITCH * 0.5, gh, mid.z - WALL_T * 0.5), Vector3(PITCH, wall_h - gh, WALL_T)))
 			var side2 := (PITCH - gate_w) * 0.5
 			boxes.append(AABB(Vector3(mid.x - PITCH * 0.5, 0, mid.z - WALL_T * 0.5), Vector3(side2, gh, WALL_T)))
 			boxes.append(AABB(Vector3(mid.x + PITCH * 0.5 - side2, 0, mid.z - WALL_T * 0.5), Vector3(side2, gh, WALL_T)))
@@ -212,7 +251,7 @@ func _build_walls(open_e: Dictionary, gate_edges: Dictionary) -> void:
 	# Torches le long des murs, une salle sur deux
 	for y in n:
 		for x in n:
-			if (x * 3 + y) % 4 == 0:
+			if (x * 3 + y) % (4 if n <= 11 else 9) == 0:
 				var l := OmniLight3D.new()
 				l.light_color = Color(1.0, 0.6, 0.3)
 				l.light_energy = 1.2
@@ -228,14 +267,14 @@ func _build_gate(a: Vector2i, b: Vector2i) -> void:
 	var mid := (ca + cb) * 0.5
 	var toward := (ca - cb).normalized()  ## la porte regarde vers le depart
 	var g := Board.new()
-	g.configure(GATE_COLS, GATE_ROWS, _mines, GATE_CELL, GATE_TILE, true)
+	g.configure(GATE_COLS, gate_rows, _mines, GATE_CELL, GATE_TILE, true)
 	g.explosion_scale = 0.7
 	# repere : Y local = vers le joueur, Z local = vers le bas, X local = le long du mur
 	var y_axis := toward
 	var z_axis := Vector3.DOWN
 	var x_axis := y_axis.cross(z_axis)
 	var basis := Basis(x_axis, y_axis, z_axis)
-	var center_h := GATE_ROWS * GATE_CELL * 0.5 + 0.08
+	var center_h := gate_rows * GATE_CELL * 0.5 + 0.08
 	g.transform = Transform3D(basis, mid + toward * (WALL_T * 0.5 + 0.02) + Vector3(0, center_h, 0))
 	add_child(g)
 	g.set_vein_color(_vein)
@@ -261,7 +300,7 @@ func _on_gate_won(g: Board) -> void:
 
 
 func _on_gate_lost(_pos: Vector3, g: Board) -> void:
-	penalty_s += 30.0
+	penalty_s += penalty_per_mine
 	gate_exploded.emit()
 	var t := get_tree().create_timer(3.5)
 	t.timeout.connect(func() -> void:
