@@ -16,7 +16,10 @@ const SEAT_OFFSET := 0.5
 const TELEPORT_RANGE := 10.0
 
 var board: Board
+var maze: Maze
 var menu: Menu3D
+var game_over := false
+var status_text := ""
 var xr_mode := false
 var tool: int = ToolKind.PIOCHE
 
@@ -56,6 +59,8 @@ var _hit_cooldown := 0.0
 var _drill_time := 0.0
 var _drill_sound: AudioStreamPlayer3D
 var _highlighted := -1
+var _hl_board: Board
+var _tip_prev_y := {}
 var _rng := RandomNumberGenerator.new()
 
 
@@ -88,17 +93,18 @@ func forward_flat() -> Vector3:
 ## Place le joueur au bord du plateau, face aux cases.
 func place_start() -> void:
 	var start := Vector3(0, 0, board.size_z() * 0.5 + 1.2)
+	if maze:
+		start = maze.start_pos
 	if xr_mode:
-		origin.global_position = start
 		origin.rotation = Vector3.ZERO
+		origin.global_position = start
+		var cam := xr_camera.global_position
+		origin.global_position += Vector3(start.x - cam.x, 0, start.z - cam.z)
 	else:
 		body.global_position = start
 		_yaw = 0.0
-		_pitch = -0.45
+		_pitch = -0.45 if maze == null else -0.1
 		_apply_look()
-
-
-# ---------------------------------------------------------------- VR
 
 func _build_xr() -> void:
 	origin = XROrigin3D.new()
@@ -194,7 +200,7 @@ func _make_target_ring() -> MeshInstance3D:
 func _on_right_button(btn: String) -> void:
 	if btn == "by_button":
 		_select_tool(ToolKind.MARTEAU if tool == ToolKind.PIOCHE else ToolKind.PIOCHE)
-	elif btn == "ax_button" and board.is_over():
+	elif btn == "ax_button" and game_over:
 		restart_requested.emit()
 	elif btn == "trigger_click" and _menu_open():
 		menu.click()
@@ -210,13 +216,13 @@ func _on_left_button(btn: String) -> void:
 			menu.click()
 			left.trigger_haptic_pulse("haptic", 0.0, 0.3, 0.04, 0.0)
 			return
-		var c := _aim_cell(left.global_position, -left.global_transform.basis.z)
-		if c.x >= 0:
-			board.toggle_flag(c)
+		var h := _aim(left.global_position, -left.global_transform.basis.z)
+		if not h.is_empty():
+			(h["board"] as Board).toggle_flag(h["cell"])
 			left.trigger_haptic_pulse("haptic", 0.0, 0.4, 0.06, 0.0)
 	elif btn == "menu_button":
 		menu_requested.emit()
-	elif btn == "ax_button" and board.is_over():
+	elif btn == "ax_button" and game_over:
 		restart_requested.emit()
 	elif btn == "by_button":
 		_select_tool(ToolKind.MARTEAU if tool == ToolKind.PIOCHE else ToolKind.PIOCHE)
@@ -258,19 +264,18 @@ func _xr_process(delta: float) -> void:
 		var hit_pos = menu.pointer(from, dir)
 		var end_m: Vector3 = hit_pos if hit_pos != null else from + dir * 3.0
 		_place_laser(from, end_m)
-		_set_highlight(Vector2i(-1, -1))
+		_set_highlight({})
 		_tool_process(delta, right)
 	else:
-		var c := _aim_cell(from, dir)
+		var h := _aim(from, dir)
 		var end := from + dir * 3.0
-		if c.x >= 0:
-			end = _plane_hit(from, dir, 0.0)
+		if not h.is_empty():
+			end = h["point"]
 		_place_laser(from, end)
-		_set_highlight(c)
+		_set_highlight(h)
 		_tool_process(delta, right)
 
-	var t_sec := int(board.elapsed())
-	_wrist.text = "Mines : %d\n%02d:%02d\n%s" % [board.mines_left(), t_sec / 60, t_sec % 60, _tool_name()]
+	_wrist.text = "%s\n%s" % [status_text, _tool_name()]
 
 
 ## Teleportation : pousser le joystick gauche vers l'avant pour viser, relacher pour y aller.
@@ -283,7 +288,13 @@ func _teleport_process(stick: Vector2) -> void:
 		if dir.y < -0.05:
 			var p := _plane_hit(from, dir, 0.0)
 			var flat := Vector2(p.x - from.x, p.z - from.z)
-			if flat.length() <= TELEPORT_RANGE:
+			if flat.length() <= TELEPORT_RANGE and maze != null:
+				p.y = 0.0
+				var cam := xr_camera.global_position
+				if not maze.is_blocked(p, 0.3) and not maze.line_blocked(Vector3(cam.x, 0, cam.z), p):
+					_tele_target = p
+					_tele_ok = true
+			elif flat.length() <= TELEPORT_RANGE:
 				var lim_x := board.size_x() * 0.5 + 2.2
 				var lim_z := board.size_z() * 0.5 + 2.2
 				p.x = clampf(p.x, -lim_x, lim_x)
@@ -419,31 +430,19 @@ func _unhandled_input(event: InputEvent) -> void:
 				restart_requested.emit()
 
 
-func desktop_aim() -> Vector2i:
-	var from := head.global_position
-	var dir := -head.global_transform.basis.z
-	return _aim_cell(from, dir)
+func desktop_aim() -> Dictionary:
+	return _aim(head.global_position, -head.global_transform.basis.z)
 
 
 ## Chiffre revele vise au centre de l'ecran (pour casser ses voisins).
-func desktop_aim_number() -> Vector2i:
-	var from := head.global_position
-	var dir := -head.global_transform.basis.z
-	if dir.y > -0.02:
-		return Vector2i(-1, -1)
-	var p := _plane_hit(from, dir, -Board.TILE_H)
-	if from.distance_to(p) > 14.0:
-		return Vector2i(-1, -1)
-	var c := board.cell_at(p)
-	if c.x < 0 or not board.revealed[board.idx(c)] or board.adj[board.idx(c)] == 0:
-		return Vector2i(-1, -1)
-	return c
+func desktop_aim_number() -> Dictionary:
+	return _aim(head.global_position, -head.global_transform.basis.z, "chiffre")
 
 
 func desktop_flag() -> void:
-	var c := desktop_aim()
-	if c.x >= 0:
-		board.toggle_flag(c)
+	var h := desktop_aim()
+	if not h.is_empty():
+		(h["board"] as Board).toggle_flag(h["cell"])
 
 
 func desktop_swing() -> void:
@@ -454,16 +453,15 @@ func desktop_swing() -> void:
 	tw.tween_property(_tool_root, "rotation_degrees", Vector3(-40, 10, 0), 0.12).set_ease(Tween.EASE_OUT)
 	tw.tween_property(_tool_root, "rotation_degrees", Vector3(70, 10, 0), 0.1).set_ease(Tween.EASE_IN)
 	tw.tween_callback(func() -> void:
-		var c := desktop_aim()
-		if c.x >= 0:
-			var p := board.cell_center(c)
-			Fx.sparks(self, p + Vector3(0, 0.05, 0))
-			board.hit(c, 2)
+		var h := desktop_aim()
+		if not h.is_empty():
+			Fx.sparks(self, h["point"])
+			(h["board"] as Board).hit(h["cell"], 2)
 		else:
-			var n := desktop_aim_number()
-			if n.x >= 0:
-				Fx.sparks(self, board.cell_center(n) + Vector3(0, -0.35, 0))
-				board.chord(n))
+			var nh := desktop_aim_number()
+			if not nh.is_empty():
+				Fx.sparks(self, nh["point"])
+				(nh["board"] as Board).chord(nh["cell"]))
 	tw.tween_property(_tool_root, "rotation_degrees", Vector3(10, 10, 0), 0.25)
 	tw.tween_callback(func() -> void: _swinging = false)
 
@@ -484,27 +482,27 @@ func _desktop_process(delta: float) -> void:
 	_tool_root.visible = not _menu_open()
 	if _menu_open():
 		menu.pointer(head.global_position, -head.global_transform.basis.z)
-		_set_highlight(Vector2i(-1, -1))
+		_set_highlight({})
 		_drill_off()
 		return
-	var c := desktop_aim()
-	_set_highlight(c)
+	var h := desktop_aim()
+	_set_highlight(h)
 	# Marteau-piqueur : maintenir le clic gauche
 	if tool == ToolKind.MARTEAU:
-		if _mouse_held and c.x < 0 and _hit_cooldown <= 0.0:
+		if _mouse_held and h.is_empty() and _hit_cooldown <= 0.0:
 			var nb := desktop_aim_number()
-			if nb.x >= 0:
+			if not nb.is_empty():
 				_hit_cooldown = 0.6
-				board.chord(nb)
+				(nb["board"] as Board).chord(nb["cell"])
 		_hit_cooldown = maxf(0.0, _hit_cooldown - delta)
-		if _mouse_held and c.x >= 0:
+		if _mouse_held and not h.is_empty():
 			_tool_root.position = Vector3(0.38, -0.42, -0.55) + Vector3(_rng.randf_range(-0.01, 0.01), _rng.randf_range(-0.015, 0.015), 0)
-			_drill_on(board.cell_center(c))
+			_drill_on(h["point"])
 			_drill_time += delta
 			if _drill_time > 0.3:
 				_drill_time = 0.0
-				Fx.sparks(self, board.cell_center(c), 8)
-				board.hit(c, 1)
+				Fx.sparks(self, h["point"], 8)
+				(h["board"] as Board).hit(h["cell"], 1)
 		else:
 			_drill_off()
 
@@ -521,16 +519,23 @@ func _process(delta: float) -> void:
 
 
 func _clamp_and_follow_floor(node: Node3D, head_pos: Vector3, delta: float) -> void:
-	var lim_x := board.size_x() * 0.5 + 2.2
-	var lim_z := board.size_z() * 0.5 + 2.2
 	var p := node.global_position
-	var off := head_pos - p
-	var hx := clampf(head_pos.x, -lim_x, lim_x)
-	var hz := clampf(head_pos.z, -lim_z, lim_z)
-	p.x = hx - off.x
-	p.z = hz - off.z
-	var c := board.cell_at(Vector3(hx, 0, hz))
-	var target_y := board.top_height(c) if c.x >= 0 else 0.0
+	var target_y := 0.0
+	if maze:
+		var pushed := maze.push_out(head_pos, 0.3)
+		p.x += pushed.x - head_pos.x
+		p.z += pushed.z - head_pos.z
+		maze.check_exit(pushed)
+	else:
+		var lim_x := board.size_x() * 0.5 + 2.2
+		var lim_z := board.size_z() * 0.5 + 2.2
+		var off := head_pos - p
+		var hx := clampf(head_pos.x, -lim_x, lim_x)
+		var hz := clampf(head_pos.z, -lim_z, lim_z)
+		p.x = hx - off.x
+		p.z = hz - off.z
+		var c := board.cell_at(Vector3(hx, 0, hz))
+		target_y = board.top_height(c) if c.x >= 0 else 0.0
 	if xr_mode and seated:
 		target_y += SEAT_OFFSET
 	p.y = lerpf(p.y, target_y, minf(1.0, delta * 8.0))
@@ -545,27 +550,40 @@ func _plane_hit(from: Vector3, dir: Vector3, y: float) -> Vector3:
 
 
 ## Case visee par un rayon (case intacte uniquement), ou (-1,-1).
-func _aim_cell(from: Vector3, dir: Vector3) -> Vector2i:
-	if dir.y > -0.02:
-		return Vector2i(-1, -1)
-	var p := _plane_hit(from, dir, 0.0)
-	if from.distance_to(p) > 14.0:
-		return Vector2i(-1, -1)
-	var c := board.cell_at(p)
-	if c.x < 0 or board.revealed[board.idx(c)]:
-		return Vector2i(-1, -1)
-	return c
+func _targets() -> Array[Board]:
+	if maze:
+		return maze.active_gates()
+	var out: Array[Board] = [board]
+	return out
 
 
-func _set_highlight(c: Vector2i) -> void:
-	var i := board.idx(c) if c.x >= 0 else -1
-	if i != _highlighted:
-		board.set_tile_highlight(_highlighted, 0.0)
-		board.set_tile_highlight(i, 1.0)
+## Case visee par un rayon sur le plateau le plus proche. kind "intacte" ou "chiffre".
+## Renvoie {} ou {board, cell, dist, point}.
+func _aim(from: Vector3, dir: Vector3, kind: String = "intacte") -> Dictionary:
+	var best := {}
+	for b in _targets():
+		if not b.is_playing():
+			continue
+		var h := b.ray_aim(from, dir, kind)
+		if not h.is_empty() and (best.is_empty() or float(h["dist"]) < float(best["dist"])):
+			best = h
+	return best
+
+
+func _set_highlight(h: Dictionary) -> void:
+	var b: Board = h["board"] if not h.is_empty() else null
+	var i := b.idx(h["cell"]) if b != null else -1
+	if b != _hl_board or i != _highlighted:
+		if _hl_board != null and is_instance_valid(_hl_board):
+			_hl_board.set_tile_highlight(_highlighted, 0.0)
+		if b != null:
+			b.set_tile_highlight(i, 1.0)
 		_highlighted = i
-	if c.x >= 0 and board.is_playing():
+		_hl_board = b
+	if b != null and b.is_playing():
 		_target_ring.visible = true
-		_target_ring.global_position = board.cell_center(c) + Vector3(0, 0.03, 0)
+		var s := b.cell / 1.6
+		_target_ring.global_transform = Transform3D(b.global_transform.basis * Basis.from_scale(Vector3(s, 0.2, s)), b.cell_point(h["cell"], 0.03))
 	else:
 		_target_ring.visible = false
 
@@ -595,21 +613,42 @@ func _tool_process(delta: float, ctrl: XRController3D) -> void:
 	_hit_cooldown = maxf(0.0, _hit_cooldown - delta)
 	var tip := _tip().global_position
 	var vel := (tip - _tip_prev) / maxf(delta, 0.001)
-	var prev := _tip_prev
 	_tip_prev = tip
-	var c := board.cell_at(tip)
-	var top := board.top_height(c) if c.x >= 0 else 0.0
-	var touching := c.x >= 0 and tip.y < top + 0.06 and not board.revealed[board.idx(c)]
-
-	var on_number := c.x >= 0 and board.revealed[board.idx(c)] and board.adj[board.idx(c)] > 0 and tip.y < top + 0.06
+	# Plateau touche par la pointe (sol ou mur), en coordonnees du plateau
+	var b: Board = null
+	var c := Vector2i(-1, -1)
+	var ly := 99.0
+	var prev_y := 99.0
+	for cand in _targets():
+		var info := cand.local_info(tip)
+		var cc: Vector2i = info["cell"]
+		var y: float = info["y"]
+		var key := cand.get_instance_id()
+		var py: float = _tip_prev_y.get(key, 99.0)
+		_tip_prev_y[key] = y
+		if cc.x >= 0 and y > -1.0 and y < 0.6 and b == null:
+			b = cand
+			c = cc
+			ly = y
+			prev_y = py
+	var top := 0.0
+	var touching := false
+	var on_number := false
+	if b != null:
+		var i := b.idx(c)
+		top = -b.tile_h if b.revealed[i] else 0.0
+		touching = ly < top + 0.06 and not b.revealed[i]
+		on_number = b.revealed[i] and b.adj[i] > 0 and ly < top + 0.06
 
 	if tool == ToolKind.PIOCHE:
-		var entering := prev.y >= top + 0.06
+		var entering := prev_y >= top + 0.06
+		if b == null:
+			return
 		if on_number and entering and _hit_cooldown <= 0.0 and vel.length() > 1.2:
 			_hit_cooldown = 0.3
 			Fx.sparks(self, tip, 12)
 			ctrl.trigger_haptic_pulse("haptic", 0.0, 0.7, 0.08, 0.0)
-			board.chord(c)
+			b.chord(c)
 		elif touching and entering and _hit_cooldown <= 0.0:
 			var speed := vel.length()
 			if speed > 1.2:
@@ -617,7 +656,7 @@ func _tool_process(delta: float, ctrl: XRController3D) -> void:
 				var dmg := 2 if speed > 3.2 else 1
 				Fx.sparks(self, tip, 14 + dmg * 8)
 				ctrl.trigger_haptic_pulse("haptic", 0.0, 0.6 + 0.4 * (dmg - 1), 0.08, 0.0)
-				board.hit(c, dmg)
+				b.hit(c, dmg)
 	else:
 		var trig := ctrl.get_float("trigger")
 		var tool_node: Node3D = _tools[tool]
@@ -625,17 +664,19 @@ func _tool_process(delta: float, ctrl: XRController3D) -> void:
 			tool_node.position = Vector3(_rng.randf_range(-0.004, 0.004), _rng.randf_range(-0.004, 0.004), _rng.randf_range(-0.012, 0.012))
 			ctrl.trigger_haptic_pulse("haptic", 0.0, 0.25 if not touching else 0.8, 0.05, 0.0)
 			_drill_on(tip)
-			var near := c.x >= 0 and tip.y < top + 0.15 and not board.revealed[board.idx(c)]
+			if b == null:
+				return
+			var near := ly < top + 0.15 and not b.revealed[b.idx(c)]
 			if on_number and _hit_cooldown <= 0.0:
 				_hit_cooldown = 0.6
 				Fx.sparks(self, tip, 10)
-				board.chord(c)
+				b.chord(c)
 			elif near:
 				_drill_time += delta
 				if _drill_time > 0.35:
 					_drill_time = 0.0
 					Fx.sparks(self, tip, 10)
-					board.hit(c, 1)
+					b.hit(c, 1)
 		else:
 			tool_node.position = Vector3.ZERO
 			_drill_time = 0.0
@@ -799,6 +840,7 @@ func _small_flag() -> Node3D:
 
 func reset_highlight() -> void:
 	_highlighted = -1
+	_hl_board = null
 
 
 ## Bureau : remet le regard a l'horizontale (pour lire le menu).

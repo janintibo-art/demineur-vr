@@ -5,6 +5,7 @@ extends Node3D
 
 var board: Board
 var decor: Decor
+var maze: Maze
 var player: Player
 var menu: Menu3D
 var panel: Label3D
@@ -14,7 +15,7 @@ var _panel_root: Node3D
 var xr_mode := false
 var settings: Dictionary = {}
 var _theme := -1
-var _decor_size := Vector2i.ZERO
+var _decor_size := Vector2.ZERO
 var _message := ""
 var _fireworks_left := 0
 var _rng := RandomNumberGenerator.new()
@@ -73,7 +74,8 @@ func _ready() -> void:
 		_open_menu()
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	_flash_left = maxf(0.0, _flash_left - delta)
 	_refresh()
 
 
@@ -89,8 +91,14 @@ func _apply_difficulty(i: int) -> void:
 	board.configure(int(d["w"]), int(d["h"]), int(d["mines"]))
 
 
+func _is_maze() -> bool:
+	return settings.get("mode", "classique") == "labyrinthe"
+
+
 func _set_theme(i: int) -> void:
-	var size := Vector2i(board.W, board.H)
+	var size := Vector2(board.size_x(), board.size_z()) * 0.5
+	if maze:
+		size = maze.half_size() + Vector2(1.0, 1.0)
 	if i == _theme and size == _decor_size and decor != null:
 		return
 	_theme = i
@@ -98,7 +106,7 @@ func _set_theme(i: int) -> void:
 	if decor:
 		decor.queue_free()
 	decor = Decor.new()
-	decor.setup(i, Vector2(board.size_x(), board.size_z()) * 0.5)
+	decor.setup(i, size)
 	add_child(decor)
 	move_child(decor, 0)
 	board.set_vein_color(Themes.theme(i)["veins"])
@@ -108,6 +116,16 @@ func _set_theme(i: int) -> void:
 func _new_game() -> void:
 	_message = ""
 	_fireworks_left = 0
+	if maze:
+		maze.queue_free()
+		maze = null
+		player.maze = null
+	if _is_maze():
+		_new_maze()
+		return
+	board.visible = true
+	_panel_root.visible = true
+	help.visible = true
 	SaveData.delete_game()
 	_apply_difficulty(int(settings["difficulte"]))
 	_set_theme(int(settings["decor"]))
@@ -117,6 +135,51 @@ func _new_game() -> void:
 	_layout_panels()
 	_close_menu()
 	_refresh()
+
+
+func _new_maze() -> void:
+	board.visible = false
+	board.set_paused(true)
+	_panel_root.visible = false
+	help.visible = false
+	maze = Maze.new()
+	maze.setup(int(settings["difficulte"]), int(settings["decor"]))
+	add_child(maze)
+	player.maze = maze
+	maze.gate_opened.connect(func(o: int, t: int) -> void:
+		_flash("Porte ouverte ! %d / %d" % [o, t], 3.0))
+	maze.gate_exploded.connect(func() -> void:
+		_flash("BOUM ! +30 secondes\nLe mur se reconstruit...", 3.5))
+	maze.finished.connect(_on_maze_finished)
+	_theme = -1
+	_set_theme(int(settings["decor"]))
+	player.reset_highlight()
+	player.place_start()
+	_close_menu()
+	_flash("Trouve la SORTIE !\nCasse les murs-demineurs pour passer.", 5.0)
+
+
+var _flash_text := ""
+var _flash_left := 0.0
+
+
+## Message temporaire (labyrinthe), affiche sur le poignet et a l'ecran.
+func _flash(text: String, sec: float) -> void:
+	_flash_text = text
+	_flash_left = sec
+
+
+func _on_maze_finished() -> void:
+	var t := maze.elapsed()
+	var rank := SaveData.add_result("laby_%d" % int(settings["difficulte"]), true, t)
+	var rec := ""
+	if rank == 1:
+		rec = "\nNOUVEAU RECORD !"
+	_flash("SORTIE ATTEINTE !\nTemps : %s%s" % [SaveData.format_time(t), rec], 8.0)
+	Sfx.play("victoire", player.head_position(), 4.0)
+	_fireworks_left = 14
+	_launch_firework()
+	_menu_later(8.0)
 
 
 func _resume_saved() -> void:
@@ -138,7 +201,7 @@ func _resume_saved() -> void:
 
 
 func _save_game() -> void:
-	if board == null or board.state != Board.State.PLAYING:
+	if board == null or maze != null or board.state != Board.State.PLAYING:
 		return
 	SaveData.save_game({
 		"difficulte": settings["difficulte"],
@@ -155,7 +218,7 @@ func _on_board_changed() -> void:
 
 func _on_lost(_pos: Vector3) -> void:
 	SaveData.delete_game()
-	SaveData.add_result(int(settings["difficulte"]), false, board.elapsed())
+	SaveData.add_result(str(int(settings["difficulte"])), false, board.elapsed())
 	_message = "BOUM !\nUne mine a saute.\n" + ("A ou X pour rejouer" if xr_mode else "R pour rejouer")
 	if xr_mode:
 		player.left.trigger_haptic_pulse("haptic", 0.0, 1.0, 0.8, 0.0)
@@ -166,7 +229,7 @@ func _on_lost(_pos: Vector3) -> void:
 func _on_won() -> void:
 	SaveData.delete_game()
 	var t := board.elapsed()
-	var rank := SaveData.add_result(int(settings["difficulte"]), true, t)
+	var rank := SaveData.add_result(str(int(settings["difficulte"])), true, t)
 	var rec := ""
 	if rank == 1:
 		rec = "\nNOUVEAU RECORD !"
@@ -183,7 +246,7 @@ func _menu_later(sec: float) -> void:
 		return
 	_menu_after_end = get_tree().create_timer(sec)
 	_menu_after_end.timeout.connect(func() -> void:
-		if board.is_over() and not menu.visible:
+		if (board.is_over() or (maze != null and maze.done)) and not menu.visible:
 			_open_menu())
 
 
@@ -194,6 +257,8 @@ func _launch_firework() -> void:
 	var colors := [Color(1, 0.3, 0.3), Color(0.3, 1, 0.5), Color(0.4, 0.6, 1), Color(1, 0.85, 0.3), Color(1, 0.4, 1)]
 	var hx := board.size_x() * 0.5
 	var pos := Vector3(_rng.randf_range(-hx, hx), _rng.randf_range(10, 18), _rng.randf_range(-board.size_z() * 0.5 - 6.0, -4.0))
+	if maze:
+		pos = player.head_position() + Vector3(_rng.randf_range(-12, 12), _rng.randf_range(9, 16), _rng.randf_range(-12, 12))
 	Fx.firework(self, pos, colors[_rng.randi_range(0, colors.size() - 1)])
 	Sfx.play("feu_artifice", pos, 4.0, _rng.randf_range(0.8, 1.2))
 	get_tree().create_timer(_rng.randf_range(0.3, 0.7)).timeout.connect(_launch_firework)
@@ -209,7 +274,8 @@ func _toggle_menu() -> void:
 
 
 func _open_menu() -> void:
-	board.set_paused(true)
+	if maze == null:
+		board.set_paused(true)
 	_save_game()
 	_build_menu()
 	if not xr_mode:
@@ -219,27 +285,36 @@ func _open_menu() -> void:
 
 func _close_menu() -> void:
 	menu.visible = false
-	board.set_paused(false)
+	if maze == null:
+		board.set_paused(false)
 
 
 func _build_menu() -> void:
 	menu.clear()
-	menu.add_label("DEMINEUR GEANT", Vector2(0, 0.75), 72)
-	menu.add_label("Difficulte", Vector2(0, 0.59), 40, Color(0.8, 0.8, 0.9))
+	menu.add_label("DEMINEUR GEANT", Vector2(0, 0.87), 72)
+	var lab := _is_maze()
+	menu.add_button("mode_classique", "Mode Classique", Vector2(-0.48, 0.71), Vector2(0.9, 0.13), "normal" if lab else "selected", 36)
+	menu.add_button("mode_labyrinthe", "Mode Labyrinthe", Vector2(0.48, 0.71), Vector2(0.9, 0.13), "selected" if lab else "normal", 36)
+	menu.add_label("Difficulte", Vector2(0, 0.57), 40, Color(0.8, 0.8, 0.9))
 	var xs := [-0.72, -0.24, 0.24, 0.72]
 	for i in Themes.DIFFICULTIES.size():
 		var d: Dictionary = Themes.DIFFICULTIES[i]
 		var txt := "%s %dx%d\n%d mines" % [d["nom"], d["w"], d["h"], d["mines"]]
-		menu.add_button("diff_%d" % i, txt, Vector2(xs[i], 0.45), Vector2(0.46, 0.17), "selected" if i == int(settings["difficulte"]) else "normal", 30)
-	menu.add_label("Decor", Vector2(0, 0.28), 40, Color(0.8, 0.8, 0.9))
+		if lab:
+			var ms: Dictionary = Maze.SIZES[i]
+			txt = "%s %dx%d\n%d murs" % [d["nom"], ms["n"], ms["n"], ms["portes"]]
+		menu.add_button("diff_%d" % i, txt, Vector2(xs[i], 0.43), Vector2(0.46, 0.17), "selected" if i == int(settings["difficulte"]) else "normal", 30)
+	menu.add_label("Decor", Vector2(0, 0.27), 40, Color(0.8, 0.8, 0.9))
 	for i in Themes.LIST.size():
 		var t: Dictionary = Themes.LIST[i]
-		menu.add_button("decor_%d" % i, t["court"], Vector2(xs[i], 0.16), Vector2(0.46, 0.13), "selected" if i == _theme else "normal", 34)
+		menu.add_button("decor_%d" % i, t["court"], Vector2(xs[i], 0.15), Vector2(0.46, 0.13), "selected" if i == _theme else "normal", 34)
 	menu.add_button("new", "Nouvelle partie", Vector2(-0.48, -0.06), Vector2(0.9, 0.17))
-	var in_game := board.state == Board.State.PLAYING
-	if in_game:
+	var in_game := board.state == Board.State.PLAYING and maze == null
+	if maze != null and not maze.done:
+		menu.add_button("close", "Continuer le labyrinthe", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
+	elif in_game:
 		menu.add_button("close", "Continuer la partie", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
-	elif SaveData.has_game():
+	elif SaveData.has_game() and not lab:
 		menu.add_button("resume", "Reprendre la sauvegarde", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
 	else:
 		menu.add_button("close", "Fermer le menu", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
@@ -251,8 +326,12 @@ func _build_menu() -> void:
 	menu.add_button("music", "Musique : %s" % ("oui" if settings["musique"] else "non"), Vector2(-0.48, -0.56), Vector2(0.9, 0.14))
 	menu.add_button("quit", "Quitter le jeu", Vector2(0.48, -0.56), Vector2(0.9, 0.14))
 	var hint := "Gachette gauche : choisir   |   Menu : ouvrir / fermer" if xr_mode else "Clic gauche : choisir   |   Echap : ouvrir / fermer"
-	menu.add_label(hint, Vector2(0, -0.76), 30, Color(0.7, 0.7, 0.8))
-	menu.scores_label.text = SaveData.scores_text(int(settings["difficulte"]))
+	menu.add_label(hint, Vector2(0, -0.82), 30, Color(0.7, 0.7, 0.8))
+	var dname: String = Themes.difficulty(int(settings["difficulte"]))["nom"]
+	if lab:
+		menu.scores_label.text = SaveData.scores_text("laby_%d" % int(settings["difficulte"]), "Labyrinthe %s" % dname)
+	else:
+		menu.scores_label.text = SaveData.scores_text(str(int(settings["difficulte"])), "Niveau %s" % dname)
 
 
 func _on_menu(id: String) -> void:
@@ -265,6 +344,10 @@ func _on_menu(id: String) -> void:
 		SaveData.save_settings(settings)
 		_set_theme(int(settings["decor"]))
 		_save_game()
+		_build_menu()
+	elif id.begins_with("mode_"):
+		settings["mode"] = id.substr(5)
+		SaveData.save_settings(settings)
 		_build_menu()
 	elif id == "new":
 		_new_game()
@@ -376,6 +459,15 @@ func _refresh() -> void:
 		panel.text = "%s\n%s\nCasse une case pour commencer !" % [head, stats]
 	else:
 		panel.text = "%s\n%s" % [head, stats]
+	player.game_over = board.is_over()
+	player.status_text = stats.replace("     ", "\n")
+	if maze:
+		player.game_over = maze.done
+		stats = "Murs ouverts : %d / %d     Temps : %s" % [maze.opened, maze.total_gates, SaveData.format_time(maze.elapsed())]
+		player.status_text = "Murs : %d / %d\n%s" % [maze.opened, maze.total_gates, SaveData.format_time(maze.elapsed())]
+		if _flash_left > 0.0:
+			player.status_text = _flash_text
+			stats += "\n" + _flash_text
 	if hud_label:
 		hud_label.text = "%s   |   Outil : %s" % [stats, player._tool_name()]
 
@@ -465,4 +557,70 @@ func _run_capture() -> void:
 	await _shot("07_explosion")
 	await _wait(1.2)
 	await _shot("08_explosion_chaine")
+
+	await _wait(2.5)
+	await _maze_part()
+
+
+func _maze_part() -> void:
+	# Mode labyrinthe
+	settings["mode"] = "labyrinthe"
+	settings["decor"] = 0
+	settings["difficulte"] = 1
+	_new_game()
+	await _wait(1.5)
+	_open_menu()
+	await _wait(0.8)
+	await _shot("09_menu_labyrinthe")
+	_close_menu()
+	var g: Board = maze.active_gates()[0]
+	var front := g.global_position + g.global_transform.basis.y.normalized() * 4.5
+	player.set_view(Vector3(front.x, 1.7, front.z), g.global_position)
+	await _wait(0.5)
+	var aim := player.desktop_aim()
+	print("Test visee porte : ", not aim.is_empty() and aim["board"] == g)
+	await _shot("10_labyrinthe_mur")
+	g.hit(Vector2i(g.W / 2, 1), 2)
+	await _wait(1.5)
+	for i in g.mine.size():
+		if g.mine[i] and not g.flagged[i]:
+			for nb in g.neighbors(g.coord(i)):
+				if g.revealed[g.idx(nb)]:
+					g.toggle_flag(g.coord(i))
+					break
+	var near := g.global_position + g.global_transform.basis.y.normalized() * 3.0
+	player.set_view(Vector3(near.x, 1.6, near.z), g.global_position)
+	await _wait(0.5)
+	await _shot("11_mur_en_cours")
+	for i in g.mine.size():
+		if not g.mine[i] and not g.revealed[i]:
+			g.hit(g.coord(i), 2)
+	await _wait(3.0)
+	print("Test porte ouverte : ", maze.opened, " / ", maze.total_gates, " bloque=", maze.line_blocked(front, g.global_position - g.global_transform.basis.y.normalized() * 3.0))
+	await _shot("12_porte_ouverte")
+	var g2: Board = maze.active_gates()[0]
+	g2.hit(Vector2i(1, 1), 2)
+	var f2 := g2.global_position + g2.global_transform.basis.y.normalized() * 5.0
+	player.set_view(Vector3(f2.x, 1.8, f2.z), g2.global_position)
+	await _wait(0.8)
+	for i in g2.mine.size():
+		if g2.mine[i]:
+			g2.hit(g2.coord(i), 2)
+			break
+	await _wait(0.5)
+	await _shot("13_mur_explose")
+	await _wait(4.0)
+	print("Test explosion : penalite=", maze.penalty_s, " mur reconstruit=", g2.state == Board.State.READY, " encore actif=", maze.active_gates().has(g2))
+	var hs := maze.half_size()
+	player.set_view(Vector3(hs.x + 6.0, 22.0, hs.y + 8.0), Vector3(0, -2, 0))
+	await _wait(0.6)
+	await _shot("14_labyrinthe_vue")
+	player.set_view(maze.exit_pos + Vector3(0, 1.7, 0), maze.exit_pos + Vector3(0, 1.7, -2))
+	await _wait(0.3)
+	print("Test sortie : ", maze.done)
+	await _wait(1.0)
+	player.set_view(maze.exit_pos + Vector3(2.0, 6.5, 2.6), maze.exit_pos + Vector3(0, 1.0, 0))
+	await _wait(0.5)
+	await _shot("15_sortie_atteinte")
+	settings["mode"] = "classique"
 	get_tree().quit()

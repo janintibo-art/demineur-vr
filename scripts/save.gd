@@ -35,6 +35,7 @@ static func load_settings() -> Dictionary:
 		"deplacement": str(d.get("deplacement", "fluide")),
 		"assis": bool(d.get("assis", false)),
 		"vignette": bool(d.get("vignette", true)),
+		"mode": str(d.get("mode", "classique")),
 	}
 
 
@@ -64,9 +65,8 @@ static func load_scores() -> Dictionary:
 
 
 ## Ajoute un resultat. Renvoie le rang (1 = record) si c'est une victoire classee, sinon 0.
-static func add_result(difficulty: int, won: bool, seconds: float) -> int:
+static func add_result(key: String, won: bool, seconds: float) -> int:
 	var all := load_scores()
-	var key := str(difficulty)
 	var entry: Dictionary = all.get(key, {"parties": 0, "victoires": 0, "temps": []})
 	entry["parties"] = int(entry.get("parties", 0)) + 1
 	var rank := 0
@@ -90,11 +90,11 @@ static func add_result(difficulty: int, won: bool, seconds: float) -> int:
 	return rank
 
 
-static func scores_text(difficulty: int) -> String:
+## key : "1" pour le classique Moyen, "laby_1" pour le labyrinthe Moyen.
+static func scores_text(key: String, title: String) -> String:
 	var all := load_scores()
-	var d := Themes.difficulty(difficulty)
-	var entry: Dictionary = all.get(str(difficulty), {})
-	var lines: Array[String] = ["MEILLEURS TEMPS", "Niveau %s" % d["nom"], ""]
+	var entry: Dictionary = all.get(key, {})
+	var lines: Array[String] = ["MEILLEURS TEMPS", title, ""]
 	var times: Array = entry.get("temps", [])
 	if times.is_empty():
 		lines.append("Aucune victoire")

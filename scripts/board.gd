@@ -7,8 +7,6 @@ signal game_lost(pos: Vector3)
 signal game_won
 signal changed
 
-const CELL := 1.6
-const TILE_H := 0.4
 const GAP := 0.04
 
 enum State { READY, PLAYING, LOST, WON }
@@ -28,6 +26,12 @@ const NUMBER_COLORS := [
 var W := 12
 var H := 12
 var MINES := 22
+## Taille d'une case et epaisseur (1.6 m au sol, plus petit pour les murs du labyrinthe)
+var cell := 1.6
+var tile_h := 0.4
+## Mur du labyrinthe : pas de chemin de ronde autour
+var compact := false
+var explosion_scale := 1.0
 
 var state: int = State.READY
 var mine: Array[bool] = []
@@ -60,11 +64,8 @@ func _ready() -> void:
 	_rng.randomize()
 	tile_mat = ShaderMaterial.new()
 	tile_mat.shader = load("res://shaders/tile.gdshader")
-	tile_mat.set_shader_parameter("half_size", (CELL - GAP) * 0.5)
 	rock_mat = ShaderMaterial.new()
 	rock_mat.shader = load("res://shaders/rock.gdshader")
-	_tile_mesh = BoxMesh.new()
-	_tile_mesh.size = Vector3(CELL - GAP, TILE_H, CELL - GAP)
 	_flag_mat = ShaderMaterial.new()
 	_flag_mat.shader = load("res://shaders/flag.gdshader")
 	_flag_cloth = _make_cloth()
@@ -72,10 +73,13 @@ func _ready() -> void:
 
 
 ## Change la taille du plateau (avant reset).
-func configure(w: int, h: int, mines: int) -> void:
+func configure(w: int, h: int, mines: int, p_cell: float = 1.6, p_tile_h: float = 0.4, p_compact: bool = false) -> void:
 	W = w
 	H = h
 	MINES = mines
+	cell = p_cell
+	tile_h = p_tile_h
+	compact = p_compact
 
 
 func set_vein_color(c: Color) -> void:
@@ -83,11 +87,11 @@ func set_vein_color(c: Color) -> void:
 
 
 func size_x() -> float:
-	return W * CELL
+	return W * cell
 
 
 func size_z() -> float:
-	return H * CELL
+	return H * cell
 
 
 func idx(c: Vector2i) -> int:
@@ -103,24 +107,64 @@ func in_bounds(c: Vector2i) -> bool:
 
 
 func cell_center(c: Vector2i) -> Vector3:
-	return global_transform * Vector3((c.x + 0.5) * CELL - size_x() * 0.5, 0.0, (c.y + 0.5) * CELL - size_z() * 0.5)
+	return global_transform * Vector3((c.x + 0.5) * cell - size_x() * 0.5, 0.0, (c.y + 0.5) * cell - size_z() * 0.5)
+
+
+## Point du monde au-dessus de la case, a la hauteur h (dans le repere du plateau).
+func cell_point(c: Vector2i, h: float) -> Vector3:
+	return global_transform * Vector3((c.x + 0.5) * cell - size_x() * 0.5, h, (c.y + 0.5) * cell - size_z() * 0.5)
+
+
+## Rayon vers le plateau. kind "intacte" : case pas encore cassee ;
+## kind "chiffre" : chiffre deja revele. Renvoie {} ou {cell, dist, point}.
+func ray_aim(from: Vector3, dir: Vector3, kind: String, max_dist: float = 14.0) -> Dictionary:
+	var inv := global_transform.affine_inverse()
+	var lf := inv * from
+	var ld := inv.basis * dir
+	if ld.y > -0.02:
+		return {}
+	var ly := 0.0 if kind == "intacte" else -tile_h
+	var t := (ly - lf.y) / ld.y
+	if t < 0.0:
+		return {}
+	var lp := lf + ld * t
+	var point := global_transform * lp
+	var dist := from.distance_to(point)
+	if dist > max_dist:
+		return {}
+	var c := Vector2i(int(floor((lp.x + size_x() * 0.5) / cell)), int(floor((lp.z + size_z() * 0.5) / cell)))
+	if not in_bounds(c):
+		return {}
+	var i := idx(c)
+	if kind == "intacte" and revealed[i]:
+		return {}
+	if kind == "chiffre" and (not revealed[i] or adj[i] == 0):
+		return {}
+	return {"board": self, "cell": c, "dist": dist, "point": point}
+
+
+## Position d'un point (pointe d'outil) par rapport au plateau : {cell, y local}.
+func local_info(world: Vector3) -> Dictionary:
+	var l := global_transform.affine_inverse() * world
+	var c := Vector2i(int(floor((l.x + size_x() * 0.5) / cell)), int(floor((l.z + size_z() * 0.5) / cell)))
+	return {"cell": c if in_bounds(c) else Vector2i(-1, -1), "y": l.y}
 
 
 func cell_at(world: Vector3) -> Vector2i:
 	var l := global_transform.affine_inverse() * world
-	var x := int(floor((l.x + size_x() * 0.5) / CELL))
-	var y := int(floor((l.z + size_z() * 0.5) / CELL))
+	var x := int(floor((l.x + size_x() * 0.5) / cell))
+	var y := int(floor((l.z + size_z() * 0.5) / cell))
 	var c := Vector2i(x, y)
 	if in_bounds(c):
 		return c
 	return Vector2i(-1, -1)
 
 
-## Hauteur du dessus de la case (0 = case intacte, -TILE_H = case cassee).
+## Hauteur du dessus de la case (0 = case intacte, -tile_h = case cassee).
 func top_height(c: Vector2i) -> float:
 	if not in_bounds(c):
 		return 0.0
-	return -TILE_H if revealed[idx(c)] else 0.0
+	return -tile_h if revealed[idx(c)] else 0.0
 
 
 func is_playing() -> bool:
@@ -202,6 +246,10 @@ func reset(animate: bool = true) -> void:
 		adj.append(0)
 
 	# Cases : un seul MultiMesh
+	tile_mat.set_shader_parameter("half_size", (cell - GAP) * 0.5)
+	tile_mat.set_shader_parameter("bevel", 0.13 * cell / 1.6)
+	_tile_mesh = BoxMesh.new()
+	_tile_mesh.size = Vector3(cell - GAP, tile_h, cell - GAP)
 	_tiles_mm = MultiMesh.new()
 	_tiles_mm.transform_format = MultiMesh.TRANSFORM_3D
 	_tiles_mm.use_custom_data = true
@@ -214,7 +262,7 @@ func reset(animate: bool = true) -> void:
 	for y in H:
 		for x in W:
 			var c := Vector2i(x, y)
-			var xf := Transform3D(Basis(), to_local(cell_center(c)) + Vector3(0, -TILE_H * 0.5, 0))
+			var xf := Transform3D(Basis(), to_local(cell_center(c)) + Vector3(0, -tile_h * 0.5, 0))
 			_tile_xf.append(xf)
 			var d := Color(_rng.randf(), 0.0, 0.0, 0.0)
 			_tile_data.append(d)
@@ -228,7 +276,7 @@ func reset(animate: bool = true) -> void:
 		var tm := TextMesh.new()
 		tm.text = str(n)
 		tm.font_size = 64
-		tm.pixel_size = 0.02
+		tm.pixel_size = 0.02 * cell / 1.6
 		tm.depth = 0.06
 		tm.curve_step = 2.0
 		var m := StandardMaterial3D.new()
@@ -267,7 +315,7 @@ func _rise_tiles(t: float) -> void:
 		var local_t := clampf((t * (span * 0.45 + 8.0) - (c.x + c.y) * 0.45) / 8.0, 0.0, 1.0)
 		var e := 1.0 - pow(1.0 - local_t, 3.0)
 		var xf := _tile_xf[i]
-		xf.origin.y -= (1.0 - e) * TILE_H
+		xf.origin.y -= (1.0 - e) * tile_h
 		_tiles_mm.set_instance_transform(i, xf)
 
 
@@ -425,7 +473,7 @@ func _reveal_visual(c: Vector2i, delay: float, rich: bool) -> void:
 		tw.tween_interval(delay)
 	tw.tween_callback(func() -> void:
 		if rich:
-			Fx.dust(_dynamic, pos + Vector3(0, -0.1, 0), rock_mat)
+			Fx.dust(_dynamic, cell_point(c, -0.1), rock_mat)
 			_spawn_chunks(pos)
 		if delay < 0.5:
 			Sfx.play("casse", pos, -2.0 - delay * 10.0, _rng.randf_range(0.85, 1.15))
@@ -438,7 +486,7 @@ func _spawn_chunks(pos: Vector3) -> void:
 	for k in 5:
 		var m := MeshInstance3D.new()
 		var b := BoxMesh.new()
-		b.size = Vector3(_rng.randf_range(0.3, 0.55), _rng.randf_range(0.15, 0.3), _rng.randf_range(0.3, 0.55))
+		b.size = Vector3(_rng.randf_range(0.3, 0.55), _rng.randf_range(0.15, 0.3), _rng.randf_range(0.3, 0.55)) * (cell / 1.6)
 		b.material = tile_mat
 		m.mesh = b
 		_dynamic.add_child(m)
@@ -461,7 +509,7 @@ func _spawn_number(c: Vector2i, number: int, animate: bool) -> void:
 	var mm := _num_mm[number]
 	var slot := mm.visible_instance_count
 	mm.visible_instance_count = slot + 1
-	var base := Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), to_local(cell_center(c)) + Vector3(0, -TILE_H + 0.01, 0))
+	var base := Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), to_local(cell_center(c)) + Vector3(0, -tile_h + 0.01, 0))
 	if not animate:
 		mm.set_instance_transform(slot, base)
 		return
@@ -492,12 +540,14 @@ func _add_flag(c: Vector2i, animate: bool) -> void:
 	var f := _make_flag_node()
 	_dynamic.add_child(f)
 	f.rotation.y = _rng.randf_range(-0.4, 0.4)
+	f.scale = Vector3.ONE * cell / 1.6
+	var base := to_local(cell_center(c))
 	if animate:
-		f.global_position = cell_center(c) + Vector3(0, 1.2, 0)
+		f.position = base + Vector3(0, 1.2 * cell / 1.6, 0)
 		var tw := f.create_tween()
-		tw.tween_property(f, "global_position", cell_center(c), 0.25).set_ease(Tween.EASE_IN)
+		tw.tween_property(f, "position", base, 0.25).set_ease(Tween.EASE_IN)
 	else:
-		f.global_position = cell_center(c)
+		f.position = base
 	flags[i] = f
 
 
@@ -508,7 +558,7 @@ func _remove_flag(c: Vector2i) -> void:
 		var f: Node3D = flags[i]
 		flags.erase(i)
 		var tw := f.create_tween()
-		tw.tween_property(f, "scale", Vector3.ONE * 0.01, 0.2)
+		tw.tween_property(f, "scale", Vector3.ONE * 0.01 * cell / 1.6, 0.2)
 		tw.tween_callback(f.queue_free)
 
 
@@ -611,8 +661,8 @@ func _explode(c: Vector2i) -> void:
 	var i := idx(c)
 	revealed[i] = true
 	_hide_tile(i)
-	var pos := cell_center(c) + Vector3(0, -TILE_H, 0)
-	Fx.explosion(_dynamic, pos, 1.0, rock_mat)
+	var pos := cell_point(c, -tile_h)
+	Fx.explosion(_dynamic, pos, explosion_scale, rock_mat)
 	Sfx.play("explosion", pos, 6.0)
 	game_lost.emit(pos)
 	changed.emit()
@@ -641,15 +691,17 @@ func _explode(c: Vector2i) -> void:
 				# Mine bien trouvee : on la montre desamorcee
 				var safe := make_mine_node(false)
 				dyn.add_child(safe)
-				safe.global_position = cell_center(oc) + Vector3(0, 0.45, 0)
+				safe.global_position = cell_point(oc, 0.45 * cell / 1.6)
+				safe.scale = Vector3.ONE * cell / 1.6
 				return
 			_hide_tile(oi)
-			var p := cell_center(oc) + Vector3(0, -TILE_H, 0)
+			var p := cell_point(oc, -tile_h)
 			var m := make_mine_node(true)
 			dyn.add_child(m)
-			m.global_position = p + Vector3(0, 0.35, 0)
+			m.global_position = cell_point(oc, -tile_h + 0.35 * cell / 1.6)
+			m.scale = Vector3.ONE * cell / 1.6
 			if big:
-				Fx.explosion(dyn, p, 0.45, rock_mat)
+				Fx.explosion(dyn, p, 0.45 * explosion_scale, rock_mat)
 				Sfx.play("petite_explosion", p, 0.0, _rng.randf_range(0.8, 1.2)))
 		t.start()
 		delay += 0.22 if k < 25 else 0.05
@@ -728,7 +780,7 @@ func _build_static() -> void:
 	gmat.shader = load("res://shaders/ground.gdshader")
 	gm.material = gmat
 	ground.mesh = gm
-	ground.position = Vector3(0, -TILE_H - 0.15, 0)
+	ground.position = Vector3(0, -tile_h - 0.15, 0)
 	_static.add_child(ground)
 
 	var bronze := StandardMaterial3D.new()
@@ -748,6 +800,8 @@ func _build_static() -> void:
 		[Vector3(-(sx + border) * 0.5, -0.2, 0), Vector3(border, 0.4, sz)],
 		[Vector3((sx + border) * 0.5, -0.2, 0), Vector3(border, 0.4, sz)],
 	]
+	if compact:
+		walk = []
 	for w in walk:
 		var m := MeshInstance3D.new()
 		var b := BoxMesh.new()
@@ -784,11 +838,11 @@ func _build_static() -> void:
 	var n := 0
 	for k in range(0, W + 1):
 		for side in [-1.0, 1.0]:
-			rmm.set_instance_transform(n, Transform3D(Basis(), Vector3(-sx * 0.5 + k * CELL, 0.13, side * (sz * 0.5 + 0.1))))
+			rmm.set_instance_transform(n, Transform3D(Basis(), Vector3(-sx * 0.5 + k * cell, 0.13, side * (sz * 0.5 + 0.1))))
 			n += 1
 	for k in range(0, H + 1):
 		for side in [-1.0, 1.0]:
-			rmm.set_instance_transform(n, Transform3D(Basis(), Vector3(side * (sx * 0.5 + 0.1), 0.13, -sz * 0.5 + k * CELL)))
+			rmm.set_instance_transform(n, Transform3D(Basis(), Vector3(side * (sx * 0.5 + 0.1), 0.13, -sz * 0.5 + k * cell)))
 			n += 1
 	var rmi := MultiMeshInstance3D.new()
 	rmi.multimesh = rmm

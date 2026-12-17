@@ -13,6 +13,17 @@ Expert 20×20), le décor (Crépuscule, Volcan, Banquise, Nuit), la musique,
 et on reprend la partie sauvegardée. La partie en cours est sauvegardée
 automatiquement ; les meilleurs temps sont affichés à droite du menu.
 
+## Mode Labyrinthe
+
+Choisis « Mode Labyrinthe » dans le menu. Tu pars d'un coin d'un labyrinthe
+de pierre et tu dois atteindre la SORTIE (l'anneau lumineux). Certains
+passages sont bouchés par un mur-démineur de 8×3 cases : résous-le (pioche,
+marteau-piqueur, drapeaux, comme au sol) et il s'enfonce dans le sol pour te
+laisser passer. Si une mine saute : +30 secondes et le mur se reconstruit.
+Plus la difficulté est haute, plus le labyrinthe est grand (5×5 à 11×11 salles)
+et plus il y a de murs. Les meilleurs temps sont rangés à part. Un labyrinthe
+n'est pas sauvegardé en cours de route.
+
 ## Commandes VR (Quest ou casque PC)
 
 - Main droite : la pioche. Frappe le sol d'un coup sec pour casser une case
