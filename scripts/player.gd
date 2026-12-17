@@ -4,6 +4,7 @@ extends Node3D
 ## quand aucun casque n'est branche.
 
 signal restart_requested
+signal menu_requested
 signal tool_changed(tool_name: String)
 
 enum ToolKind { PIOCHE, MARTEAU }
@@ -13,6 +14,7 @@ const SNAP_ANGLE := deg_to_rad(30.0)
 const EYE_HEIGHT := 1.7
 
 var board: Board
+var menu: Menu3D
 var xr_mode := false
 var tool: int = ToolKind.PIOCHE
 
@@ -158,19 +160,29 @@ func _make_target_ring() -> MeshInstance3D:
 func _on_right_button(btn: String) -> void:
 	if btn == "by_button":
 		_select_tool(ToolKind.MARTEAU if tool == ToolKind.PIOCHE else ToolKind.PIOCHE)
-	elif btn == "ax_button" and not board.is_playing():
+	elif btn == "ax_button" and board.is_over():
 		restart_requested.emit()
+	elif btn == "trigger_click" and _menu_open():
+		menu.click()
+
+
+func _menu_open() -> bool:
+	return menu != null and menu.visible
 
 
 func _on_left_button(btn: String) -> void:
 	if btn == "trigger_click":
+		if _menu_open():
+			menu.click()
+			left.trigger_haptic_pulse("haptic", 0.0, 0.3, 0.04, 0.0)
+			return
 		var c := _aim_cell(left.global_position, -left.global_transform.basis.z)
 		if c.x >= 0:
 			board.toggle_flag(c)
 			left.trigger_haptic_pulse("haptic", 0.0, 0.4, 0.06, 0.0)
 	elif btn == "menu_button":
-		restart_requested.emit()
-	elif btn == "ax_button" and not board.is_playing():
+		menu_requested.emit()
+	elif btn == "ax_button" and board.is_over():
 		restart_requested.emit()
 	elif btn == "by_button":
 		_select_tool(ToolKind.MARTEAU if tool == ToolKind.PIOCHE else ToolKind.PIOCHE)
@@ -202,13 +214,20 @@ func _xr_process(delta: float) -> void:
 	# Laser de la main gauche
 	var from := left.global_position
 	var dir := -left.global_transform.basis.z
-	var c := _aim_cell(from, dir)
-	var end := from + dir * 3.0
-	if c.x >= 0:
-		end = _plane_hit(from, dir, 0.0)
-	_place_laser(from, end)
-	_set_highlight(c)
-	_tool_process(delta, right)
+	if _menu_open():
+		var hit_pos = menu.pointer(from, dir)
+		var end_m: Vector3 = hit_pos if hit_pos != null else from + dir * 3.0
+		_place_laser(from, end_m)
+		_set_highlight(Vector2i(-1, -1))
+		_tool_process(delta, right)
+	else:
+		var c := _aim_cell(from, dir)
+		var end := from + dir * 3.0
+		if c.x >= 0:
+			end = _plane_hit(from, dir, 0.0)
+		_place_laser(from, end)
+		_set_highlight(c)
+		_tool_process(delta, right)
 
 	var t_sec := int(board.elapsed())
 	_wrist.text = "Mines : %d\n%02d:%02d\n%s" % [board.mines_left(), t_sec / 60, t_sec % 60, _tool_name()]
@@ -281,6 +300,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		if mb.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 			return
+		if mb.button_index == MOUSE_BUTTON_LEFT and _menu_open():
+			if mb.pressed:
+				menu.click()
+			return
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			_mouse_held = mb.pressed
 			if mb.pressed and tool == ToolKind.PIOCHE:
@@ -292,8 +315,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		if not k.pressed or k.echo:
 			return
 		match k.keycode:
-			KEY_ESCAPE:
-				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+			KEY_ESCAPE, KEY_M:
+				menu_requested.emit()
 			KEY_TAB, KEY_E:
 				_select_tool(ToolKind.MARTEAU if tool == ToolKind.PIOCHE else ToolKind.PIOCHE)
 			KEY_1:
@@ -346,6 +369,12 @@ func _desktop_process(delta: float) -> void:
 	if dir != Vector3.ZERO:
 		body.global_position += (body.global_transform.basis * dir.normalized()) * MOVE_SPEED * 1.5 * delta
 	_clamp_and_follow_floor(body, body.global_position, delta)
+	_tool_root.visible = not _menu_open()
+	if _menu_open():
+		menu.pointer(head.global_position, -head.global_transform.basis.z)
+		_set_highlight(Vector2i(-1, -1))
+		_drill_off()
+		return
 	var c := desktop_aim()
 	_set_highlight(c)
 	# Marteau-piqueur : maintenir le clic gauche
@@ -411,10 +440,8 @@ func _aim_cell(from: Vector3, dir: Vector3) -> Vector2i:
 func _set_highlight(c: Vector2i) -> void:
 	var i := board.idx(c) if c.x >= 0 else -1
 	if i != _highlighted:
-		if _highlighted >= 0 and _highlighted < board.tiles.size():
-			board.tiles[_highlighted].set_instance_shader_parameter("highlight", 0.0)
-		if i >= 0:
-			board.tiles[i].set_instance_shader_parameter("highlight", 1.0)
+		board.set_tile_highlight(_highlighted, 0.0)
+		board.set_tile_highlight(i, 1.0)
 		_highlighted = i
 	if c.x >= 0 and board.is_playing():
 		_target_ring.visible = true
@@ -637,3 +664,15 @@ func _small_flag() -> Node3D:
 	cloth.material = red
 	_part(root, cloth, Vector3(0.065, 0.21, 0), Vector3.ZERO)
 	return root
+
+
+func reset_highlight() -> void:
+	_highlighted = -1
+
+
+## Bureau : remet le regard a l'horizontale (pour lire le menu).
+func look_level() -> void:
+	if body == null:
+		return
+	_pitch = 0.0
+	_apply_look()

@@ -6,14 +6,20 @@ extends Node3D
 var board: Board
 var decor: Decor
 var player: Player
+var menu: Menu3D
 var panel: Label3D
 var help: Label3D
 var hud_label: Label
+var _panel_root: Node3D
 var xr_mode := false
+var settings: Dictionary = {}
+var _theme := -1
+var _decor_size := Vector2i.ZERO
 var _message := ""
 var _fireworks_left := 0
 var _rng := RandomNumberGenerator.new()
 var _capture_dir := ""
+var _menu_after_end: SceneTreeTimer
 
 
 func _ready() -> void:
@@ -28,52 +34,156 @@ func _ready() -> void:
 		get_viewport().use_xr = true
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 
-	decor = Decor.new()
-	add_child(decor)
+	settings = SaveData.load_settings()
+	Music.set_enabled(bool(settings["musique"]) and _capture_dir == "")
+
 	board = Board.new()
 	add_child(board)
 	player = Player.new()
 	add_child(player)
 	player.setup(board, xr_mode)
-	player.place_start()
-	player.restart_requested.connect(_restart)
+	player.restart_requested.connect(_new_game)
+	player.menu_requested.connect(_toggle_menu)
 	player.tool_changed.connect(func(_n: String) -> void: _refresh())
-	board.changed.connect(_refresh)
+	board.changed.connect(_on_board_changed)
 	board.game_lost.connect(_on_lost)
 	board.game_won.connect(_on_won)
+
+	menu = Menu3D.new()
+	add_child(menu)
+	menu.visible = false
+	menu.pressed.connect(_on_menu)
+	player.menu = menu
 
 	_build_panels()
 	if not xr_mode:
 		_build_desktop_hud()
+
+	_apply_difficulty(int(settings["difficulte"]))
+	_set_theme(int(settings["decor"]))
+	board.reset()
+	player.place_start()
+	_layout_panels()
 	_refresh()
 
 	if _capture_dir != "":
 		_run_capture()
+	else:
+		_open_menu()
 
 
 func _process(_delta: float) -> void:
 	_refresh()
 
 
-func _restart() -> void:
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_save_game()
+
+
+# ---------------------------------------------------------------- Partie
+
+func _apply_difficulty(i: int) -> void:
+	var d := Themes.difficulty(i)
+	board.configure(int(d["w"]), int(d["h"]), int(d["mines"]))
+
+
+func _set_theme(i: int) -> void:
+	var size := Vector2i(board.W, board.H)
+	if i == _theme and size == _decor_size and decor != null:
+		return
+	_theme = i
+	_decor_size = size
+	if decor:
+		decor.queue_free()
+	decor = Decor.new()
+	decor.setup(i, Vector2(board.size_x(), board.size_z()) * 0.5)
+	add_child(decor)
+	move_child(decor, 0)
+	board.set_vein_color(Themes.theme(i)["veins"])
+	Music.play_theme(i)
+
+
+func _new_game() -> void:
 	_message = ""
 	_fireworks_left = 0
+	SaveData.delete_game()
+	_apply_difficulty(int(settings["difficulte"]))
+	_set_theme(int(settings["decor"]))
 	board.reset()
+	player.reset_highlight()
+	player.place_start()
+	_layout_panels()
+	_close_menu()
+	_refresh()
+
+
+func _resume_saved() -> void:
+	var d := SaveData.load_game()
+	if d.is_empty():
+		return
+	settings["difficulte"] = int(d.get("difficulte", 1))
+	settings["decor"] = int(d.get("decor", 0))
+	SaveData.save_settings(settings)
+	_apply_difficulty(int(settings["difficulte"]))
+	_set_theme(int(settings["decor"]))
+	_message = ""
+	if not board.import_state(d.get("plateau", {})):
+		board.reset()
+	player.reset_highlight()
+	player.place_start()
+	_layout_panels()
+	_close_menu()
+
+
+func _save_game() -> void:
+	if board == null or board.state != Board.State.PLAYING:
+		return
+	SaveData.save_game({
+		"difficulte": settings["difficulte"],
+		"decor": _theme,
+		"plateau": board.export_state(),
+	})
+
+
+func _on_board_changed() -> void:
+	if board.state == Board.State.PLAYING:
+		_save_game()
 	_refresh()
 
 
 func _on_lost(_pos: Vector3) -> void:
+	SaveData.delete_game()
+	SaveData.add_result(int(settings["difficulte"]), false, board.elapsed())
 	_message = "BOUM !\nUne mine a saute.\n" + ("A ou X pour rejouer" if xr_mode else "R pour rejouer")
 	if xr_mode:
 		player.left.trigger_haptic_pulse("haptic", 0.0, 1.0, 0.8, 0.0)
 		player.right.trigger_haptic_pulse("haptic", 0.0, 1.0, 0.8, 0.0)
+	_menu_later(5.0)
 
 
 func _on_won() -> void:
-	var t := int(board.elapsed())
-	_message = "BRAVO !\nPlateau nettoye en %02d:%02d\n%s" % [t / 60, t % 60, "A ou X pour rejouer" if xr_mode else "R pour rejouer"]
+	SaveData.delete_game()
+	var t := board.elapsed()
+	var rank := SaveData.add_result(int(settings["difficulte"]), true, t)
+	var rec := ""
+	if rank == 1:
+		rec = "\nNOUVEAU RECORD !"
+	elif rank > 0:
+		rec = "\n%de meilleur temps" % rank
+	_message = "BRAVO !\nPlateau nettoye en %s%s" % [SaveData.format_time(t), rec]
 	_fireworks_left = 14
 	_launch_firework()
+	_menu_later(7.0)
+
+
+func _menu_later(sec: float) -> void:
+	if _capture_dir != "":
+		return
+	_menu_after_end = get_tree().create_timer(sec)
+	_menu_after_end.timeout.connect(func() -> void:
+		if board.is_over() and not menu.visible:
+			_open_menu())
 
 
 func _launch_firework() -> void:
@@ -81,14 +191,96 @@ func _launch_firework() -> void:
 		return
 	_fireworks_left -= 1
 	var colors := [Color(1, 0.3, 0.3), Color(0.3, 1, 0.5), Color(0.4, 0.6, 1), Color(1, 0.85, 0.3), Color(1, 0.4, 1)]
-	var pos := Vector3(_rng.randf_range(-16, 16), _rng.randf_range(10, 18), _rng.randf_range(-18, -6))
+	var hx := board.size_x() * 0.5
+	var pos := Vector3(_rng.randf_range(-hx, hx), _rng.randf_range(10, 18), _rng.randf_range(-board.size_z() * 0.5 - 6.0, -4.0))
 	Fx.firework(self, pos, colors[_rng.randi_range(0, colors.size() - 1)])
 	Sfx.play("feu_artifice", pos, 4.0, _rng.randf_range(0.8, 1.2))
 	get_tree().create_timer(_rng.randf_range(0.3, 0.7)).timeout.connect(_launch_firework)
 
 
+# ---------------------------------------------------------------- Menu
+
+func _toggle_menu() -> void:
+	if menu.visible:
+		_close_menu()
+	else:
+		_open_menu()
+
+
+func _open_menu() -> void:
+	board.set_paused(true)
+	_save_game()
+	_build_menu()
+	if not xr_mode:
+		player.look_level()
+	menu.show_in_front(player.head_position(), player.forward_flat())
+
+
+func _close_menu() -> void:
+	menu.visible = false
+	board.set_paused(false)
+
+
+func _build_menu() -> void:
+	menu.clear()
+	menu.add_label("DEMINEUR GEANT", Vector2(0, 0.6), 72)
+	menu.add_label("Difficulte", Vector2(0, 0.44), 40, Color(0.8, 0.8, 0.9))
+	var xs := [-0.72, -0.24, 0.24, 0.72]
+	for i in Themes.DIFFICULTIES.size():
+		var d: Dictionary = Themes.DIFFICULTIES[i]
+		var txt := "%s %dx%d\n%d mines" % [d["nom"], d["w"], d["h"], d["mines"]]
+		menu.add_button("diff_%d" % i, txt, Vector2(xs[i], 0.3), Vector2(0.46, 0.17), "selected" if i == int(settings["difficulte"]) else "normal", 30)
+	menu.add_label("Decor", Vector2(0, 0.13), 40, Color(0.8, 0.8, 0.9))
+	for i in Themes.LIST.size():
+		var t: Dictionary = Themes.LIST[i]
+		menu.add_button("decor_%d" % i, t["court"], Vector2(xs[i], 0.01), Vector2(0.46, 0.13), "selected" if i == _theme else "normal", 34)
+	menu.add_button("new", "Nouvelle partie", Vector2(-0.48, -0.22), Vector2(0.9, 0.17))
+	var in_game := board.state == Board.State.PLAYING
+	if in_game:
+		menu.add_button("close", "Continuer la partie", Vector2(0.48, -0.22), Vector2(0.9, 0.17), "normal", 34)
+	elif SaveData.has_game():
+		menu.add_button("resume", "Reprendre la sauvegarde", Vector2(0.48, -0.22), Vector2(0.9, 0.17), "normal", 34)
+	else:
+		menu.add_button("close", "Fermer le menu", Vector2(0.48, -0.22), Vector2(0.9, 0.17), "normal", 34)
+	menu.add_button("music", "Musique : %s" % ("oui" if settings["musique"] else "non"), Vector2(-0.48, -0.45), Vector2(0.9, 0.14))
+	menu.add_button("quit", "Quitter le jeu", Vector2(0.48, -0.45), Vector2(0.9, 0.14))
+	var hint := "Gachette gauche : choisir   |   Menu : ouvrir / fermer" if xr_mode else "Clic gauche : choisir   |   Echap : ouvrir / fermer"
+	menu.add_label(hint, Vector2(0, -0.64), 30, Color(0.7, 0.7, 0.8))
+	menu.scores_label.text = SaveData.scores_text(int(settings["difficulte"]))
+
+
+func _on_menu(id: String) -> void:
+	if id.begins_with("diff_"):
+		settings["difficulte"] = int(id.substr(5))
+		SaveData.save_settings(settings)
+		_build_menu()
+	elif id.begins_with("decor_"):
+		settings["decor"] = int(id.substr(6))
+		SaveData.save_settings(settings)
+		_set_theme(int(settings["decor"]))
+		_save_game()
+		_build_menu()
+	elif id == "new":
+		_new_game()
+	elif id == "resume":
+		_resume_saved()
+	elif id == "close":
+		_close_menu()
+	elif id == "music":
+		settings["musique"] = not bool(settings["musique"])
+		SaveData.save_settings(settings)
+		Music.set_enabled(settings["musique"])
+		_build_menu()
+	elif id == "quit":
+		_save_game()
+		get_tree().quit()
+
+
+# ---------------------------------------------------------------- Panneaux
+
 func _build_panels() -> void:
-	# Grand panneau au fond du plateau
+	_panel_root = Node3D.new()
+	add_child(_panel_root)
 	var frame := MeshInstance3D.new()
 	var box := BoxMesh.new()
 	box.size = Vector3(15.0, 5.0, 0.25)
@@ -97,16 +289,16 @@ func _build_panels() -> void:
 	wood.roughness = 0.8
 	box.material = wood
 	frame.mesh = box
-	frame.position = Vector3(0, 5.2, -board.size_z() * 0.5 - 2.6)
-	add_child(frame)
+	frame.position = Vector3(0, 5.2, 0)
+	_panel_root.add_child(frame)
 	for side in [-1.0, 1.0]:
 		var post := MeshInstance3D.new()
 		var pm := BoxMesh.new()
 		pm.size = Vector3(0.35, 5.4, 0.35)
 		pm.material = wood
 		post.mesh = pm
-		post.position = Vector3(side * 7.0, 2.7, -board.size_z() * 0.5 - 2.8)
-		add_child(post)
+		post.position = Vector3(side * 7.0, 2.7, -0.2)
+		_panel_root.add_child(post)
 	panel = Label3D.new()
 	panel.font_size = 96
 	panel.pixel_size = 0.0085
@@ -115,10 +307,9 @@ func _build_panels() -> void:
 	panel.outline_modulate = Color(0.08, 0.04, 0.02)
 	panel.shaded = false
 	panel.line_spacing = -8
-	panel.position = Vector3(0, 5.2, -board.size_z() * 0.5 - 2.45)
-	add_child(panel)
+	panel.position = Vector3(0, 5.2, 0.15)
+	_panel_root.add_child(panel)
 
-	# Panneau d'aide pres du point de depart
 	help = Label3D.new()
 	help.font_size = 40
 	help.pixel_size = 0.005
@@ -126,13 +317,17 @@ func _build_panels() -> void:
 	help.modulate = Color(0.95, 0.95, 1.0)
 	help.shaded = false
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	help.position = Vector3(-board.size_x() * 0.5 - 1.2, 1.6, board.size_z() * 0.5 + 0.6)
 	help.rotation_degrees = Vector3(0, 55, 0)
 	if xr_mode:
-		help.text = "COMMANDES\nMain droite : pioche (frappe le sol)\n  B : pioche / marteau-piqueur\n  Gachette : marteau-piqueur\n  Joystick : tourner\nMain gauche : vise une case\n  Gachette : drapeau\n  Joystick : avancer\nMenu : nouvelle partie"
+		help.text = "COMMANDES\nMain droite : pioche (frappe le sol)\n  B : pioche / marteau-piqueur\n  Gachette : marteau-piqueur\n  Joystick : tourner\nMain gauche : vise une case\n  Gachette : drapeau\n  Joystick : avancer\nMenu : menu du jeu"
 	else:
-		help.text = "COMMANDES (mode bureau)\nClic gauche : casser\nClic droit : drapeau\nZQSD / WASD : marcher\nTab : changer d'outil\nR : nouvelle partie"
+		help.text = "COMMANDES (mode bureau)\nClic gauche : casser\nClic droit : drapeau\nZQSD / WASD : marcher\nTab : changer d'outil\nR : nouvelle partie\nEchap : menu"
 	add_child(help)
+
+
+func _layout_panels() -> void:
+	_panel_root.position = Vector3(0, 0, -board.size_z() * 0.5 - 2.6)
+	help.position = Vector3(-board.size_x() * 0.5 - 1.2, 1.6, board.size_z() * 0.5 + 0.6)
 
 
 func _build_desktop_hud() -> void:
@@ -153,11 +348,12 @@ func _build_desktop_hud() -> void:
 
 
 func _refresh() -> void:
-	if panel == null:
+	if panel == null or board == null:
 		return
-	var t := int(board.elapsed())
-	var head := "DEMINEUR GEANT"
-	var stats := "Mines : %d     Temps : %02d:%02d" % [board.mines_left(), t / 60, t % 60]
+	var t := board.elapsed()
+	var d := Themes.difficulty(int(settings.get("difficulte", 1)))
+	var head := "DEMINEUR GEANT - %s" % d["nom"]
+	var stats := "Mines : %d     Temps : %s" % [board.mines_left(), SaveData.format_time(t)]
 	if _message != "":
 		panel.text = _message
 	elif board.state == Board.State.READY:
@@ -182,61 +378,75 @@ func _wait(sec: float) -> void:
 	await get_tree().create_timer(sec).timeout
 
 
-func _run_capture() -> void:
-	DirAccess.make_dir_recursive_absolute(_capture_dir)
-	await _wait(2.5)
-	await _shot("01_depart")
-
-	player.set_view(Vector3(17, 10, 19), Vector3(0, -1, 0))
-	await _wait(0.5)
-	await _shot("02_vue_ensemble")
-
-	# Une partie en cours : premiere case au centre, quelques drapeaux
-	board.hit(Vector2i(6, 6), 2)
-	await _wait(2.5)
+func _play_a_bit() -> void:
+	var c := Vector2i(board.W / 2, board.H / 2)
+	board.hit(c, 2)
+	await _wait(2.0)
 	var placed := 0
 	for i in board.mine.size():
-		if board.mine[i] and placed < 4:
-			var c := Vector2i(i % Board.W, i / Board.W)
+		if board.mine[i] and placed < 5:
 			var near_revealed := false
-			for n in board.neighbors(c):
+			for n in board.neighbors(board.coord(i)):
 				if board.revealed[board.idx(n)]:
 					near_revealed = true
 			if near_revealed:
-				board.toggle_flag(c)
+				board.toggle_flag(board.coord(i))
 				placed += 1
-	board.hit(Vector2i(2, 9), 1)
+	await _wait(0.6)
+
+
+func _overview_view() -> void:
+	var hx := board.size_x() * 0.5
+	var hz := board.size_z() * 0.5
+	player.set_view(Vector3(hx + 7.0, 8.0 + hx * 0.25, hz + 9.0), Vector3(0, -1, 0))
+
+
+func _run_capture() -> void:
+	DirAccess.make_dir_recursive_absolute(_capture_dir)
+	await _wait(2.0)
+	_open_menu()
+	await _wait(0.8)
+	await _shot("01_menu")
+	_close_menu()
+
+	var names := ["02_crepuscule", "03_volcan", "04_banquise", "05_nuit"]
+	for i in names.size():
+		settings["decor"] = i
+		settings["difficulte"] = 1
+		_new_game()
+		await _wait(1.5)
+		await _play_a_bit()
+		_overview_view()
+		await _wait(0.6)
+		await _shot(names[i])
+
+	# Plateau Expert
+	settings["decor"] = 3
+	settings["difficulte"] = 3
+	_new_game()
 	await _wait(1.5)
-	player.set_view(Vector3(2.5, 6.5, 9.5), Vector3(0, -0.4, -1.5))
-	await _wait(0.5)
-	await _shot("03_partie_en_cours")
+	await _play_a_bit()
+	_overview_view()
+	await _wait(0.6)
+	await _shot("06_expert")
 
-	player.set_view(Vector3(-1.5, 1.7, 3.5), Vector3(-1.0, -0.4, 0.5))
-	await _wait(0.3)
-	await _shot("04_pioche")
-	player._select_tool(Player.ToolKind.MARTEAU)
-	await _wait(0.3)
-	await _shot("05_marteau_piqueur")
-	player._select_tool(Player.ToolKind.PIOCHE)
-
-	# L'explosion
+	# Explosion dans le volcan
+	settings["decor"] = 1
+	settings["difficulte"] = 1
+	_new_game()
+	await _wait(1.5)
+	await _play_a_bit()
 	var target := Vector2i(-1, -1)
 	for i in board.mine.size():
 		if board.mine[i] and not board.flagged[i]:
-			target = Vector2i(i % Board.W, i / Board.W)
+			target = board.coord(i)
 			break
 	var tp := board.cell_center(target)
 	player.set_view(tp + Vector3(7, 4.5, 11), tp + Vector3(0, 2.0, 0))
 	await _wait(0.3)
 	board.hit(target, 2)
-	await _wait(0.12)
-	await _shot("06_explosion_debut")
-	await _wait(0.35)
+	await _wait(0.45)
 	await _shot("07_explosion")
-	await _wait(1.4)
+	await _wait(1.2)
 	await _shot("08_explosion_chaine")
-	await _wait(3.0)
-	player.set_view(Vector3(17, 10, 19), Vector3(0, -1, 0))
-	await _wait(0.3)
-	await _shot("09_apres_explosion")
 	get_tree().quit()

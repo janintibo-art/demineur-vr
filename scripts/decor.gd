@@ -9,13 +9,25 @@ var _crystal_mats: Array[StandardMaterial3D] = []
 var _flames: Array[OmniLight3D] = []
 var _t := 0.0
 var board_half := Vector2(9.6, 9.6)
+var th: Dictionary = {}
+
+
+## theme_index : decor (voir Themes.LIST). half : demi-taille du plateau en metres.
+func setup(theme_index: int, half: Vector2) -> void:
+	th = Themes.theme(theme_index)
+	board_half = half
 
 
 func _ready() -> void:
+	if th.is_empty():
+		th = Themes.theme(0)
 	_rng.seed = 42
 	_rock_mat = ShaderMaterial.new()
 	_rock_mat.shader = load("res://shaders/rock.gdshader")
-	for c in [Color(0.3, 0.9, 1.0), Color(1.0, 0.35, 0.85), Color(0.6, 0.45, 1.0)]:
+	_rock_mat.set_shader_parameter("rock_color", th["rock"])
+	_rock_mat.set_shader_parameter("strata_color", th["strata"])
+	_rock_mat.set_shader_parameter("moss_color", th["moss"])
+	for c in th["crystals"]:
 		var m := StandardMaterial3D.new()
 		m.albedo_color = c * 0.6
 		m.emission_enabled = true
@@ -40,25 +52,25 @@ func _process(delta: float) -> void:
 
 
 func _build_environment() -> void:
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.10, 0.12, 0.32)
-	sky_mat.sky_horizon_color = Color(0.98, 0.55, 0.42)
-	sky_mat.sky_curve = 0.12
-	sky_mat.sky_energy_multiplier = 1.0
-	sky_mat.ground_bottom_color = Color(0.16, 0.10, 0.22)
-	sky_mat.ground_horizon_color = Color(0.98, 0.55, 0.42)
-	sky_mat.ground_curve = 0.05
-	sky_mat.sun_angle_max = 6.0
-	sky_mat.sun_curve = 0.08
+	var sky_mat := ShaderMaterial.new()
+	sky_mat.shader = load("res://shaders/sky.gdshader")
+	sky_mat.set_shader_parameter("top_color", th["sky_top"])
+	sky_mat.set_shader_parameter("horizon_color", th["sky_horizon"])
+	sky_mat.set_shader_parameter("bottom_color", th["sky_bottom"])
+	sky_mat.set_shader_parameter("sun_color", th["sun_color"])
+	sky_mat.set_shader_parameter("stars", th["stars"])
+	sky_mat.set_shader_parameter("aurora", th["aurora"])
+	sky_mat.set_shader_parameter("aurora_color", th["aurora_color"])
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	sky.radiance_size = Sky.RADIANCE_SIZE_128
+	sky.process_mode = Sky.PROCESS_MODE_QUALITY
 
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_color = Color(0.95, 0.78, 0.72)
+	env.ambient_light_color = th["ambient"]
 	env.ambient_light_sky_contribution = 0.55
 	env.ambient_light_energy = 1.0
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
@@ -71,7 +83,7 @@ func _build_environment() -> void:
 	env.glow_hdr_threshold = 1.1
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.85, 0.55, 0.5)
+	env.fog_light_color = th["fog"]
 	env.fog_density = 0.0012
 	env.fog_sky_affect = 0.0
 	env.fog_aerial_perspective = 0.4
@@ -85,12 +97,12 @@ func _build_environment() -> void:
 	add_child(we)
 
 	var sun := DirectionalLight3D.new()
-	sun.light_color = Color(1.0, 0.78, 0.58)
-	sun.light_energy = 2.0
+	sun.light_color = th["sun_color"]
+	sun.light_energy = th["sun_energy"]
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 45.0
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.rotation_degrees = Vector3(-30.0, -35.0, 0.0)
+	sun.rotation_degrees = th["sun_rot"]
 	add_child(sun)
 
 	var fill := DirectionalLight3D.new()
@@ -107,13 +119,24 @@ func _build_sky_objects() -> void:
 	pm.size = Vector2(4000, 4000)
 	var cmat := ShaderMaterial.new()
 	cmat.shader = load("res://shaders/clouds.gdshader")
+	cmat.set_shader_parameter("light_color", th["sea_light"])
+	cmat.set_shader_parameter("shadow_color", th["sea_shadow"])
+	cmat.set_shader_parameter("horizon_color", th["sky_horizon"])
+	cmat.set_shader_parameter("glow", th["sea_glow"])
+	cmat.set_shader_parameter("speed", th["sea_speed"])
 	pm.material = cmat
 	clouds.mesh = pm
 	clouds.position = Vector3(0, -70, 0)
 	clouds.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(clouds)
 
-	# Planete geante a anneaux
+	if th["planet"]:
+		_build_planet()
+	if th["moon"]:
+		_build_moon()
+
+
+func _build_planet() -> void:
 	var planet_root := Node3D.new()
 	planet_root.position = Vector3(-420, 260, -900)
 	add_child(planet_root)
@@ -125,6 +148,8 @@ func _build_sky_objects() -> void:
 	sph.rings = 48
 	var pmat := ShaderMaterial.new()
 	pmat.shader = load("res://shaders/planet.gdshader")
+	pmat.set_shader_parameter("c1", th["planet_c1"])
+	pmat.set_shader_parameter("c2", th["planet_c2"])
 	sph.material = pmat
 	planet.mesh = sph
 	planet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -141,7 +166,8 @@ func _build_sky_objects() -> void:
 	ring.rotation_degrees = Vector3(18, 10, -24)
 	planet_root.add_child(ring)
 
-	# Petite lune
+
+func _build_moon() -> void:
 	var moon := MeshInstance3D.new()
 	var ms := SphereMesh.new()
 	ms.radius = 22.0
@@ -201,7 +227,7 @@ func _rock(pos: Vector3, radius: float, flat_top: bool, rot_y: float = 0.0) -> M
 	return m
 
 
-func _crystal_cluster(parent: Node3D, pos: Vector3, size: float) -> void:
+func _crystal_cluster(parent: Node3D, pos: Vector3, size: float, with_light: bool = false) -> void:
 	var mat := _crystal_mats[_rng.randi_range(0, _crystal_mats.size() - 1)]
 	var count := _rng.randi_range(3, 6)
 	for k in count:
@@ -218,6 +244,8 @@ func _crystal_cluster(parent: Node3D, pos: Vector3, size: float) -> void:
 		c.position = pos + Vector3(_rng.randf_range(-0.4, 0.4), cyl.height * 0.4, _rng.randf_range(-0.4, 0.4)) * Vector3(size, 1, size)
 		c.rotation = Vector3(_rng.randf_range(-0.5, 0.5), _rng.randf() * TAU, _rng.randf_range(-0.5, 0.5))
 		parent.add_child(c)
+	if not with_light:
+		return
 	var l := OmniLight3D.new()
 	l.light_color = mat.emission
 	l.light_energy = 1.2
@@ -227,21 +255,24 @@ func _crystal_cluster(parent: Node3D, pos: Vector3, size: float) -> void:
 
 
 func _build_main_island() -> void:
-	# Le plateau repose sur une enorme ile de roche
-	var island := _rock(Vector3.ZERO, 21.0, true)
+	# Le plateau repose sur une enorme ile de roche, a la taille du plateau
+	var r := maxf(board_half.x, board_half.y) * 1.45 + 6.0
+	var island := _rock(Vector3.ZERO, r, true)
 	island.scale = Vector3(1.0, 0.6, 1.0)
 	var top := island.mesh.get_aabb().end.y * island.scale.y
 	island.position.y = -0.75 - top
 	# Cristaux autour du chemin de ronde
-	var spots := [Vector3(-14.5, -0.6, -6), Vector3(14.8, -0.6, 4), Vector3(-6, -0.6, 15), Vector3(9, -0.6, -15.2), Vector3(-15, -0.6, 9), Vector3(15, -0.6, -9)]
-	for s in spots:
-		_crystal_cluster(self, s, 1.4)
+	var ex := board_half.x + 4.6
+	var ez := board_half.y + 4.6
+	var spots := [Vector3(-ex, -0.6, -ez * 0.4), Vector3(ex, -0.6, ez * 0.3), Vector3(-ex * 0.4, -0.6, ez), Vector3(ex * 0.6, -0.6, -ez), Vector3(-ex, -0.6, ez * 0.7), Vector3(ex, -0.6, -ez * 0.7)]
+	for i in spots.size():
+		_crystal_cluster(self, spots[i], 1.4, i < 4)
 
 
 func _build_floating_islands() -> void:
 	for k in 14:
 		var ang := k * TAU / 14.0 + _rng.randf_range(-0.2, 0.2)
-		var dist := _rng.randf_range(45.0, 140.0)
+		var dist := _rng.randf_range(45.0, 140.0) + maxf(board_half.x, board_half.y)
 		var h := _rng.randf_range(-25.0, 25.0)
 		var r := _rng.randf_range(3.0, 10.0)
 		var pos := Vector3(cos(ang) * dist, h, sin(ang) * dist)
@@ -256,7 +287,7 @@ func _build_floating_islands() -> void:
 	# Petits rochers en orbite pres du plateau
 	for k in 10:
 		var ang := _rng.randf() * TAU
-		var dist := _rng.randf_range(24.0, 34.0)
+		var dist := _rng.randf_range(24.0, 34.0) + maxf(board_half.x, board_half.y) * 0.6
 		var pos := Vector3(cos(ang) * dist, _rng.randf_range(-6.0, 6.0), sin(ang) * dist)
 		var rock := _rock(pos, _rng.randf_range(0.6, 1.8), false, _rng.randf() * TAU)
 		var tw := rock.create_tween().set_loops()
@@ -271,7 +302,9 @@ func _build_braziers() -> void:
 	bronze.albedo_color = Color(0.6, 0.4, 0.2)
 	bronze.metallic = 0.9
 	bronze.roughness = 0.35
-	var corners := [Vector3(-11.2, 0, -11.2), Vector3(11.2, 0, -11.2), Vector3(-11.2, 0, 11.2), Vector3(11.2, 0, 11.2)]
+	var cx := board_half.x + 1.6
+	var cz := board_half.y + 1.6
+	var corners := [Vector3(-cx, 0, -cz), Vector3(cx, 0, -cz), Vector3(-cx, 0, cz), Vector3(cx, 0, cz)]
 	for c in corners:
 		var base: Vector3 = c
 		var pillar := MeshInstance3D.new()
@@ -316,19 +349,51 @@ func _build_braziers() -> void:
 
 
 func _build_embers() -> void:
-	# Braises et lucioles qui flottent dans l'air autour du plateau
+	# Particules dans l'air : braises, neige ou lucioles selon le decor
+	var kind: String = th["air"]
 	var pm := ParticleProcessMaterial.new()
 	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
-	pm.emission_box_extents = Vector3(30, 8, 30)
+	var span := maxf(board_half.x, board_half.y) + 20.0
+	pm.emission_box_extents = Vector3(span, 8, span)
 	pm.direction = Vector3(0, 1, 0)
 	pm.spread = 180.0
-	pm.initial_velocity_min = 0.1
-	pm.initial_velocity_max = 0.4
-	pm.gravity = Vector3(0.15, 0.08, 0)
 	pm.turbulence_enabled = true
-	pm.turbulence_noise_strength = 0.6
-	pm.scale_min = 0.02
-	pm.scale_max = 0.045
-	pm.color_ramp = Fx.ramp([Color(1.8, 0.7, 0.15, 0), Color(2.0, 0.8, 0.2, 1), Color(1.6, 0.5, 0.1, 0)], [0.0, 0.5, 1.0])
-	var p := Fx.particles(self, Vector3(0, 5, 0), 90, 10.0, pm, Fx.quad(1.0, Fx.billboard_material(true, true)), false)
-	p.preprocess = 10.0
+	var amount := 90
+	var lifetime := 10.0
+	var additive := true
+	if kind == "neige":
+		pm.emission_box_extents = Vector3(span, 2, span)
+		pm.initial_velocity_min = 0.0
+		pm.initial_velocity_max = 0.2
+		pm.gravity = Vector3(0.3, -1.0, 0.1)
+		pm.turbulence_noise_strength = 0.4
+		pm.scale_min = 0.04
+		pm.scale_max = 0.08
+		pm.color_ramp = Fx.ramp([Color(1, 1, 1, 0), Color(1, 1, 1, 0.9), Color(1, 1, 1, 0)], [0.0, 0.2, 1.0])
+		amount = 600
+		lifetime = 14.0
+		additive = false
+	elif kind == "lucioles":
+		pm.initial_velocity_min = 0.05
+		pm.initial_velocity_max = 0.3
+		pm.gravity = Vector3(0, 0.02, 0)
+		pm.turbulence_noise_strength = 1.2
+		pm.scale_min = 0.03
+		pm.scale_max = 0.06
+		pm.color_ramp = Fx.ramp([Color(0.6, 2.0, 1.2, 0), Color(0.7, 2.2, 1.3, 1), Color(0.5, 1.5, 2.0, 0)], [0.0, 0.5, 1.0])
+		amount = 140
+	else:
+		pm.initial_velocity_min = 0.1
+		pm.initial_velocity_max = 0.4
+		pm.gravity = Vector3(0.15, 0.08, 0)
+		pm.turbulence_noise_strength = 0.6
+		pm.scale_min = 0.02
+		pm.scale_max = 0.045
+		pm.color_ramp = Fx.ramp([Color(1.8, 0.7, 0.15, 0), Color(2.0, 0.8, 0.2, 1), Color(1.6, 0.5, 0.1, 0)], [0.0, 0.5, 1.0])
+		if th["court"] == "Volcan":
+			amount = 260
+			pm.gravity = Vector3(0.2, 0.6, 0)
+	var y := 12.0 if kind == "neige" else 5.0
+	var p := Fx.particles(self, Vector3(0, y, 0), amount, lifetime, pm, Fx.quad(1.0, Fx.billboard_material(true, additive)), false)
+	p.preprocess = lifetime
+	p.visibility_aabb = AABB(Vector3(-span - 10, -30, -span - 10), Vector3(span * 2 + 20, 60, span * 2 + 20))

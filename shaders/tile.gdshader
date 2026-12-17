@@ -9,12 +9,10 @@ uniform vec3 vein_color : source_color = vec3(0.25, 0.85, 1.0);
 uniform float half_size = 0.76;
 uniform float bevel = 0.13;
 
-instance uniform float crack = 0.0;
-instance uniform float highlight = 0.0;
-instance uniform float seed = 0.0;
-
+// Donnees par case (MultiMesh) : r = graine, g = fissure, b = surbrillance
 varying vec3 lpos;
 varying vec3 lnorm;
+varying vec4 cdata;
 
 float hash(vec2 p) {
 	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -42,9 +40,13 @@ float fbm(vec2 p) {
 void vertex() {
 	lpos = VERTEX;
 	lnorm = NORMAL;
+	cdata = INSTANCE_CUSTOM;
 }
 
 void fragment() {
+	float seed = cdata.r * 10.0;
+	float crack = cdata.g;
+	float highlight = cdata.b;
 	vec2 p = (abs(lnorm.y) > 0.5) ? lpos.xz : ((abs(lnorm.x) > 0.5) ? lpos.zy : lpos.xy);
 	p += vec2(seed * 3.7, seed * 1.9);
 	float n = fbm(p * 3.2);

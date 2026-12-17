@@ -1,14 +1,12 @@
 class_name Board
 extends Node3D
 ## Le plateau geant : cases de pierre, mines, chiffres, drapeaux.
+## Les cases et les chiffres sont dessines en MultiMesh (rapide sur Quest).
 
 signal game_lost(pos: Vector3)
 signal game_won
 signal changed
 
-const W := 12
-const H := 12
-const MINES := 22
 const CELL := 1.6
 const TILE_H := 0.4
 const GAP := 0.04
@@ -27,22 +25,32 @@ const NUMBER_COLORS := [
 	Color(1.0, 0.9, 0.3),
 ]
 
+var W := 12
+var H := 12
+var MINES := 22
+
 var state: int = State.READY
 var mine: Array[bool] = []
 var revealed: Array[bool] = []
 var flagged: Array[bool] = []
 var hp: Array[int] = []
 var adj: Array[int] = []
-var tiles: Array[MeshInstance3D] = []
 var flags: Dictionary = {}
 var start_time_ms: int = 0
 var end_time_ms: int = 0
 var revealed_count: int = 0
+var paused := false
+var _paused_at_ms: int = 0
 
 var tile_mat: ShaderMaterial
 var rock_mat: ShaderMaterial
 var _tile_mesh: BoxMesh
+var _tiles_mm: MultiMesh
+var _tile_xf: Array[Transform3D] = []
+var _tile_data: Array[Color] = []
+var _num_mm: Array[MultiMesh] = []
 var _dynamic: Node3D
+var _static: Node3D
 var _rng := RandomNumberGenerator.new()
 var _flag_cloth: ArrayMesh
 var _flag_mat: ShaderMaterial
@@ -57,12 +65,21 @@ func _ready() -> void:
 	rock_mat.shader = load("res://shaders/rock.gdshader")
 	_tile_mesh = BoxMesh.new()
 	_tile_mesh.size = Vector3(CELL - GAP, TILE_H, CELL - GAP)
-	_tile_mesh.material = tile_mat
 	_flag_mat = ShaderMaterial.new()
 	_flag_mat.shader = load("res://shaders/flag.gdshader")
 	_flag_cloth = _make_cloth()
-	_build_static()
 	reset()
+
+
+## Change la taille du plateau (avant reset).
+func configure(w: int, h: int, mines: int) -> void:
+	W = w
+	H = h
+	MINES = mines
+
+
+func set_vein_color(c: Color) -> void:
+	tile_mat.set_shader_parameter("vein_color", c)
 
 
 func size_x() -> float:
@@ -75,6 +92,10 @@ func size_z() -> float:
 
 func idx(c: Vector2i) -> int:
 	return c.y * W + c.x
+
+
+func coord(i: int) -> Vector2i:
+	return Vector2i(i % W, i / W)
 
 
 func in_bounds(c: Vector2i) -> bool:
@@ -103,7 +124,11 @@ func top_height(c: Vector2i) -> float:
 
 
 func is_playing() -> bool:
-	return state == State.READY or state == State.PLAYING
+	return (state == State.READY or state == State.PLAYING) and not paused
+
+
+func is_over() -> bool:
+	return state == State.LOST or state == State.WON
 
 
 func mines_left() -> int:
@@ -117,8 +142,22 @@ func mines_left() -> int:
 func elapsed() -> float:
 	if state == State.READY:
 		return 0.0
-	var end := end_time_ms if (state == State.LOST or state == State.WON) else Time.get_ticks_msec()
+	var end := Time.get_ticks_msec()
+	if is_over():
+		end = end_time_ms
+	elif paused:
+		end = _paused_at_ms
 	return (end - start_time_ms) / 1000.0
+
+
+func set_paused(p: bool) -> void:
+	if p == paused:
+		return
+	paused = p
+	if p:
+		_paused_at_ms = Time.get_ticks_msec()
+	elif state == State.PLAYING:
+		start_time_ms += Time.get_ticks_msec() - _paused_at_ms
 
 
 func neighbors(c: Vector2i) -> Array[Vector2i]:
@@ -133,45 +172,119 @@ func neighbors(c: Vector2i) -> Array[Vector2i]:
 	return out
 
 
-func reset() -> void:
+func reset(animate: bool = true) -> void:
 	if _dynamic:
 		_dynamic.queue_free()
+	if _static:
+		_static.queue_free()
+	_static = Node3D.new()
+	add_child(_static)
+	_build_static()
 	_dynamic = Node3D.new()
 	_dynamic.name = "Dynamique"
 	add_child(_dynamic)
 	state = State.READY
+	paused = false
 	revealed_count = 0
 	mine.clear()
 	revealed.clear()
 	flagged.clear()
 	hp.clear()
 	adj.clear()
-	tiles.clear()
 	flags.clear()
+	_tile_xf.clear()
+	_tile_data.clear()
 	for i in W * H:
 		mine.append(false)
 		revealed.append(false)
 		flagged.append(false)
 		hp.append(2)
 		adj.append(0)
+
+	# Cases : un seul MultiMesh
+	_tiles_mm = MultiMesh.new()
+	_tiles_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_tiles_mm.use_custom_data = true
+	_tiles_mm.mesh = _tile_mesh
+	_tiles_mm.instance_count = W * H
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = _tiles_mm
+	mmi.material_override = tile_mat
+	_dynamic.add_child(mmi)
 	for y in H:
 		for x in W:
 			var c := Vector2i(x, y)
-			var t := MeshInstance3D.new()
-			t.mesh = _tile_mesh
-			_dynamic.add_child(t)
-			t.global_position = cell_center(c) + Vector3(0, -TILE_H * 0.5, 0)
-			t.set_instance_shader_parameter("seed", _rng.randf() * 10.0)
-			t.set_instance_shader_parameter("crack", 0.0)
-			t.set_instance_shader_parameter("highlight", 0.0)
-			tiles.append(t)
-			# Petite animation : les cases sortent du sol en vague
-			var target := t.position
-			t.position = target + Vector3(0, -TILE_H, 0)
-			var tw := t.create_tween()
-			tw.tween_interval(0.02 * (x + y))
-			tw.tween_property(t, "position", target, 0.35).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+			var xf := Transform3D(Basis(), to_local(cell_center(c)) + Vector3(0, -TILE_H * 0.5, 0))
+			_tile_xf.append(xf)
+			var d := Color(_rng.randf(), 0.0, 0.0, 0.0)
+			_tile_data.append(d)
+			_tiles_mm.set_instance_transform(idx(c), xf)
+			_tiles_mm.set_instance_custom_data(idx(c), d)
+
+	# Chiffres en 3D : un MultiMesh par chiffre
+	_num_mm.clear()
+	_num_mm.append(null)
+	for n in range(1, 9):
+		var tm := TextMesh.new()
+		tm.text = str(n)
+		tm.font_size = 64
+		tm.pixel_size = 0.02
+		tm.depth = 0.06
+		tm.curve_step = 2.0
+		var m := StandardMaterial3D.new()
+		var col: Color = NUMBER_COLORS[n]
+		m.albedo_color = col
+		m.emission_enabled = true
+		m.emission = col
+		m.emission_energy_multiplier = 1.4
+		m.roughness = 0.4
+		tm.material = m
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = tm
+		mm.instance_count = W * H
+		mm.visible_instance_count = 0
+		var inst := MultiMeshInstance3D.new()
+		inst.multimesh = mm
+		inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_dynamic.add_child(inst)
+		_num_mm.append(mm)
+
+	if animate:
+		var tw := create_tween()
+		tw.tween_method(_rise_tiles, 0.0, 1.0, 0.9)
 	changed.emit()
+
+
+func _rise_tiles(t: float) -> void:
+	if _tiles_mm == null:
+		return
+	var span := float(W + H)
+	for i in W * H:
+		if revealed[i]:
+			continue
+		var c := coord(i)
+		var local_t := clampf((t * (span * 0.45 + 8.0) - (c.x + c.y) * 0.45) / 8.0, 0.0, 1.0)
+		var e := 1.0 - pow(1.0 - local_t, 3.0)
+		var xf := _tile_xf[i]
+		xf.origin.y -= (1.0 - e) * TILE_H
+		_tiles_mm.set_instance_transform(i, xf)
+
+
+func _hide_tile(i: int) -> void:
+	_tiles_mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * 0.001), _tile_xf[i].origin + Vector3(0, -5, 0)))
+
+
+func set_tile_crack(i: int, v: float) -> void:
+	_tile_data[i].g = v
+	_tiles_mm.set_instance_custom_data(i, _tile_data[i])
+
+
+func set_tile_highlight(i: int, v: float) -> void:
+	if i < 0 or i >= _tile_data.size():
+		return
+	_tile_data[i].b = v
+	_tiles_mm.set_instance_custom_data(i, _tile_data[i])
 
 
 func _place_mines(safe: Vector2i) -> void:
@@ -179,12 +292,18 @@ func _place_mines(safe: Vector2i) -> void:
 	for n in neighbors(safe):
 		forbidden[idx(n)] = true
 	var placed := 0
-	while placed < MINES:
+	var free_cells := W * H - forbidden.size()
+	var target := mini(MINES, free_cells)
+	while placed < target:
 		var i := _rng.randi_range(0, W * H - 1)
 		if mine[i] or forbidden.has(i):
 			continue
 		mine[i] = true
 		placed += 1
+	_compute_adj()
+
+
+func _compute_adj() -> void:
 	for y in H:
 		for x in W:
 			var c := Vector2i(x, y)
@@ -208,8 +327,9 @@ func hit(c: Vector2i, damage: int) -> bool:
 		start_time_ms = Time.get_ticks_msec()
 	hp[i] -= damage
 	if hp[i] > 0:
-		tiles[i].set_instance_shader_parameter("crack", 1.0 - float(hp[i]) / 2.0)
+		set_tile_crack(i, 1.0 - float(hp[i]) / 2.0)
 		Sfx.play("pioche", cell_center(c), -4.0, _rng.randf_range(0.9, 1.1))
+		changed.emit()
 		return false
 	_break(c)
 	return true
@@ -229,6 +349,7 @@ func _break(c: Vector2i) -> void:
 func _reveal_flood(start: Vector2i) -> void:
 	var queue: Array[Vector2i] = [start]
 	var dist := {idx(start): 0}
+	var order := 0
 	while not queue.is_empty():
 		var c: Vector2i = queue.pop_front()
 		var i := idx(c)
@@ -239,7 +360,8 @@ func _reveal_flood(start: Vector2i) -> void:
 		revealed[i] = true
 		revealed_count += 1
 		var d: int = dist[i]
-		_reveal_visual(c, d * 0.06)
+		_reveal_visual(c, d * 0.06, order < 24)
+		order += 1
 		if adj[i] == 0:
 			for n in neighbors(c):
 				var j := idx(n)
@@ -248,26 +370,26 @@ func _reveal_flood(start: Vector2i) -> void:
 					queue.append(n)
 
 
-func _reveal_visual(c: Vector2i, delay: float) -> void:
+func _reveal_visual(c: Vector2i, delay: float, rich: bool) -> void:
 	var i := idx(c)
-	var t := tiles[i]
 	var pos := cell_center(c)
 	var number := adj[i]
-	var tw := t.create_tween()
+	var tw := _dynamic.create_tween()
 	if delay > 0.0:
 		tw.tween_interval(delay)
 	tw.tween_callback(func() -> void:
-		Fx.dust(self, pos + Vector3(0, -0.1, 0), rock_mat)
+		if rich:
+			Fx.dust(_dynamic, pos + Vector3(0, -0.1, 0), rock_mat)
+			_spawn_chunks(pos)
 		if delay < 0.5:
 			Sfx.play("casse", pos, -2.0 - delay * 10.0, _rng.randf_range(0.85, 1.15))
-		_spawn_chunks(pos)
-		t.visible = false
+		_hide_tile(i)
 		if number > 0:
-			_spawn_number(c, number))
+			_spawn_number(c, number, true))
 
 
 func _spawn_chunks(pos: Vector3) -> void:
-	for k in 6:
+	for k in 5:
 		var m := MeshInstance3D.new()
 		var b := BoxMesh.new()
 		b.size = Vector3(_rng.randf_range(0.3, 0.55), _rng.randf_range(0.15, 0.3), _rng.randf_range(0.3, 0.55))
@@ -289,24 +411,19 @@ func _spawn_chunks(pos: Vector3) -> void:
 		tw.chain().tween_callback(m.queue_free)
 
 
-func _spawn_number(c: Vector2i, number: int) -> void:
-	var l := Label3D.new()
-	l.text = str(number)
-	l.font_size = 220
-	l.pixel_size = 0.005
-	l.outline_size = 36
-	l.modulate = NUMBER_COLORS[number] * 1.6
-	l.modulate.a = 1.0
-	l.outline_modulate = Color(0.05, 0.03, 0.02, 1.0)
-	l.shaded = false
-	l.double_sided = true
-	l.no_depth_test = false
-	_dynamic.add_child(l)
-	l.global_position = cell_center(c) + Vector3(0, -TILE_H + 0.02, 0)
-	l.rotation = Vector3(-PI * 0.5, 0, 0)
-	l.scale = Vector3.ONE * 0.2
-	var tw := l.create_tween()
-	tw.tween_property(l, "scale", Vector3.ONE, 0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+func _spawn_number(c: Vector2i, number: int, animate: bool) -> void:
+	var mm := _num_mm[number]
+	var slot := mm.visible_instance_count
+	mm.visible_instance_count = slot + 1
+	var base := Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), to_local(cell_center(c)) + Vector3(0, -TILE_H + 0.01, 0))
+	if not animate:
+		mm.set_instance_transform(slot, base)
+		return
+	mm.set_instance_transform(slot, Transform3D(base.basis.scaled(Vector3.ONE * 0.2), base.origin))
+	var tw := _dynamic.create_tween()
+	tw.tween_method(func(s: float) -> void:
+		mm.set_instance_transform(slot, Transform3D(base.basis.scaled(Vector3.ONE * s), base.origin)),
+		0.2, 1.0, 0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
 func toggle_flag(c: Vector2i) -> void:
@@ -318,16 +435,24 @@ func toggle_flag(c: Vector2i) -> void:
 	if flagged[i]:
 		_remove_flag(c)
 	else:
-		flagged[i] = true
-		var f := _make_flag_node()
-		_dynamic.add_child(f)
-		f.global_position = cell_center(c) + Vector3(0, 1.2, 0)
-		f.rotation.y = _rng.randf_range(-0.4, 0.4)
-		var tw := f.create_tween()
-		tw.tween_property(f, "global_position", cell_center(c), 0.25).set_ease(Tween.EASE_IN)
-		flags[i] = f
+		_add_flag(c, true)
 	Sfx.play("drapeau", cell_center(c), -3.0)
 	changed.emit()
+
+
+func _add_flag(c: Vector2i, animate: bool) -> void:
+	var i := idx(c)
+	flagged[i] = true
+	var f := _make_flag_node()
+	_dynamic.add_child(f)
+	f.rotation.y = _rng.randf_range(-0.4, 0.4)
+	if animate:
+		f.global_position = cell_center(c) + Vector3(0, 1.2, 0)
+		var tw := f.create_tween()
+		tw.tween_property(f, "global_position", cell_center(c), 0.25).set_ease(Tween.EASE_IN)
+	else:
+		f.global_position = cell_center(c)
+	flags[i] = f
 
 
 func _remove_flag(c: Vector2i) -> void:
@@ -359,6 +484,7 @@ func _make_flag_node() -> Node3D:
 	cyl.top_radius = 0.025
 	cyl.bottom_radius = 0.035
 	cyl.height = 1.6
+	cyl.radial_segments = 8
 	var pmat := StandardMaterial3D.new()
 	pmat.albedo_color = Color(0.85, 0.82, 0.75)
 	pmat.metallic = 0.8
@@ -377,18 +503,13 @@ func _make_flag_node() -> Node3D:
 	cone.top_radius = 0.06
 	cone.bottom_radius = 0.22
 	cone.height = 0.12
+	cone.radial_segments = 8
 	var bmat := StandardMaterial3D.new()
 	bmat.albedo_color = Color(0.12, 0.1, 0.1)
 	cone.material = bmat
 	base.mesh = cone
 	base.position = Vector3(0, 0.06, 0)
 	root.add_child(base)
-	var glow := OmniLight3D.new()
-	glow.light_color = Color(1.0, 0.25, 0.15)
-	glow.light_energy = 0.6
-	glow.omni_range = 1.6
-	glow.position = Vector3(0.3, 1.3, 0.2)
-	root.add_child(glow)
 	return root
 
 
@@ -443,7 +564,7 @@ func _explode(c: Vector2i) -> void:
 	end_time_ms = Time.get_ticks_msec()
 	var i := idx(c)
 	revealed[i] = true
-	tiles[i].visible = false
+	_hide_tile(i)
 	var pos := cell_center(c) + Vector3(0, -TILE_H, 0)
 	Fx.explosion(_dynamic, pos, 1.0, rock_mat)
 	Sfx.play("explosion", pos, 6.0)
@@ -459,27 +580,33 @@ func _explode(c: Vector2i) -> void:
 	others.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
 		return Vector2(a - c).length() < Vector2(b - c).length())
 	var delay := 0.6
-	for o in others:
-		var oc: Vector2i = o
+	var dyn := _dynamic
+	for k in others.size():
+		var oc: Vector2i = others[k]
 		var oi := idx(oc)
-		var t := get_tree().create_timer(delay)
+		var big := k < 25
+		var t := Timer.new()
+		t.one_shot = true
+		t.wait_time = delay
+		dyn.add_child(t)
 		t.timeout.connect(func() -> void:
-			if state != State.LOST:
-				return
+			t.queue_free()
 			if flagged[oi]:
 				# Mine bien trouvee : on la montre desamorcee
 				var safe := make_mine_node(false)
-				_dynamic.add_child(safe)
+				dyn.add_child(safe)
 				safe.global_position = cell_center(oc) + Vector3(0, 0.45, 0)
 				return
-			tiles[oi].visible = false
+			_hide_tile(oi)
 			var p := cell_center(oc) + Vector3(0, -TILE_H, 0)
 			var m := make_mine_node(true)
-			_dynamic.add_child(m)
+			dyn.add_child(m)
 			m.global_position = p + Vector3(0, 0.35, 0)
-			Fx.explosion(_dynamic, p, 0.45, rock_mat)
-			Sfx.play("petite_explosion", p, 0.0, _rng.randf_range(0.8, 1.2)))
-		delay += 0.22
+			if big:
+				Fx.explosion(dyn, p, 0.45, rock_mat)
+				Sfx.play("petite_explosion", p, 0.0, _rng.randf_range(0.8, 1.2)))
+		t.start()
+		delay += 0.22 if k < 25 else 0.05
 
 
 func _win() -> void:
@@ -489,22 +616,64 @@ func _win() -> void:
 		for x in W:
 			var c := Vector2i(x, y)
 			if mine[idx(c)] and not flagged[idx(c)]:
-				toggle_flag_force(c)
+				_add_flag(c, false)
 	Sfx.play("victoire", global_position + Vector3(0, 3, 0), 2.0)
 	game_won.emit()
 	changed.emit()
 
 
-func toggle_flag_force(c: Vector2i) -> void:
-	var i := idx(c)
-	flagged[i] = true
-	var f := _make_flag_node()
-	_dynamic.add_child(f)
-	f.global_position = cell_center(c)
-	flags[i] = f
+# ---------------------------------------------------------------- Sauvegarde
+
+func export_state() -> Dictionary:
+	var mines_idx: Array[int] = []
+	var rev: Array[int] = []
+	var fl: Array[int] = []
+	var cracked: Array[int] = []
+	for i in W * H:
+		if mine[i]:
+			mines_idx.append(i)
+		if revealed[i]:
+			rev.append(i)
+		if flagged[i]:
+			fl.append(i)
+		if hp[i] < 2:
+			cracked.append(i)
+	return {
+		"w": W, "h": H, "mines_total": MINES,
+		"state": state,
+		"elapsed": elapsed(),
+		"mines": mines_idx, "revealed": rev, "flagged": fl, "cracked": cracked,
+	}
 
 
-## Construit le socle : sol sous les cases, cadre en bronze.
+func import_state(d: Dictionary) -> bool:
+	if int(d.get("w", 0)) != W or int(d.get("h", 0)) != H:
+		return false
+	reset(false)
+	for v in d.get("mines", []):
+		mine[int(v)] = true
+	_compute_adj()
+	for v in d.get("revealed", []):
+		var i := int(v)
+		revealed[i] = true
+		revealed_count += 1
+		_hide_tile(i)
+		if adj[i] > 0:
+			_spawn_number(coord(i), adj[i], false)
+	for v in d.get("flagged", []):
+		_add_flag(coord(int(v)), false)
+	for v in d.get("cracked", []):
+		var i := int(v)
+		hp[i] = 1
+		set_tile_crack(i, 0.5)
+	var st := int(d.get("state", State.READY))
+	state = State.PLAYING if st == State.PLAYING else State.READY
+	start_time_ms = Time.get_ticks_msec() - int(float(d.get("elapsed", 0.0)) * 1000.0)
+	changed.emit()
+	return true
+
+
+## Construit le socle : sol sous les cases, chemin de ronde, cadre en bronze.
 func _build_static() -> void:
 	var ground := MeshInstance3D.new()
 	var gm := BoxMesh.new()
@@ -514,7 +683,7 @@ func _build_static() -> void:
 	gm.material = gmat
 	ground.mesh = gm
 	ground.position = Vector3(0, -TILE_H - 0.15, 0)
-	add_child(ground)
+	_static.add_child(ground)
 
 	var bronze := StandardMaterial3D.new()
 	bronze.albedo_color = Color(0.62, 0.42, 0.22)
@@ -527,7 +696,6 @@ func _build_static() -> void:
 	var border := 2.4
 	var sx := size_x()
 	var sz := size_z()
-	# Chemin de ronde en pierre autour du plateau
 	var walk := [
 		[Vector3(0, -0.2, -(sz + border) * 0.5), Vector3(sx + border * 2.0, 0.4, border)],
 		[Vector3(0, -0.2, (sz + border) * 0.5), Vector3(sx + border * 2.0, 0.4, border)],
@@ -541,8 +709,7 @@ func _build_static() -> void:
 		b.material = stone
 		m.mesh = b
 		m.position = w[0]
-		add_child(m)
-	# Cadre en bronze facon demineur
+		_static.add_child(m)
 	var rails := [
 		[Vector3(0, 0.06, -sz * 0.5 - 0.1), Vector3(sx + 0.4, 0.12, 0.2)],
 		[Vector3(0, 0.06, sz * 0.5 + 0.1), Vector3(sx + 0.4, 0.12, 0.2)],
@@ -556,19 +723,27 @@ func _build_static() -> void:
 		b.material = bronze
 		m.mesh = b
 		m.position = r[0]
-		add_child(m)
-	# Rivets
+		_static.add_child(m)
+	# Rivets (MultiMesh)
 	var rivet := SphereMesh.new()
 	rivet.radius = 0.06
 	rivet.height = 0.08
+	rivet.radial_segments = 8
+	rivet.rings = 4
 	rivet.material = bronze
+	var rmm := MultiMesh.new()
+	rmm.transform_format = MultiMesh.TRANSFORM_3D
+	rmm.mesh = rivet
+	rmm.instance_count = (W + 1) * 2 + (H + 1) * 2
+	var n := 0
 	for k in range(0, W + 1):
 		for side in [-1.0, 1.0]:
-			var m := MeshInstance3D.new()
-			m.mesh = rivet
-			m.position = Vector3(-sx * 0.5 + k * CELL, 0.13, side * (sz * 0.5 + 0.1))
-			add_child(m)
-			var m2 := MeshInstance3D.new()
-			m2.mesh = rivet
-			m2.position = Vector3(side * (sx * 0.5 + 0.1), 0.13, -sz * 0.5 + k * CELL)
-			add_child(m2)
+			rmm.set_instance_transform(n, Transform3D(Basis(), Vector3(-sx * 0.5 + k * CELL, 0.13, side * (sz * 0.5 + 0.1))))
+			n += 1
+	for k in range(0, H + 1):
+		for side in [-1.0, 1.0]:
+			rmm.set_instance_transform(n, Transform3D(Basis(), Vector3(side * (sx * 0.5 + 0.1), 0.13, -sz * 0.5 + k * CELL)))
+			n += 1
+	var rmi := MultiMeshInstance3D.new()
+	rmi.multimesh = rmm
+	_static.add_child(rmi)
