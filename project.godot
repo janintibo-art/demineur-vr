@@ -1,0 +1,39 @@
+; Engine configuration file.
+; Godot 4.6
+
+config_version=5
+
+[application]
+
+config/name="Demineur VR"
+config/description="Un demineur geant en realite virtuelle : casse les cases a la pioche ou au marteau-piqueur."
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.6", "Mobile")
+config/icon="res://icon.svg"
+
+[autoload]
+
+Sfx="*res://scripts/sfx.gd"
+
+[display]
+
+window/size/viewport_width=1600
+window/size/viewport_height=900
+window/vsync/vsync_mode=0
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+renderer/rendering_method.mobile="mobile"
+textures/vram_compression/import_etc2_astc=true
+anti_aliasing/quality/msaa_3d=2
+lights_and_shadows/directional_shadow/size=4096
+lights_and_shadows/directional_shadow/size.mobile=2048
+
+[xr]
+
+openxr/enabled=true
+openxr/startup_alert=false
+openxr/foveation_level=3
+openxr/foveation_dynamic=true
+shaders/enabled=true

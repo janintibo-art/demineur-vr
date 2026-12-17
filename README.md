@@ -1,0 +1,27 @@
+# Démineur VR
+
+Un démineur géant en réalité virtuelle : tu es sur le plateau, au crépuscule,
+au-dessus d'une mer de nuages. Casse les cases à la pioche ou au
+marteau-piqueur, plante des drapeaux sur les mines. Une mine qui saute fait
+exploser toutes les autres en chaîne.
+
+## Commandes VR (Quest ou casque PC)
+
+- Main droite : la pioche. Frappe le sol d'un coup sec pour casser une case
+  (un coup fort la casse d'un coup, un coup léger la fissure).
+- B : passer de la pioche au marteau-piqueur.
+- Gâchette droite : faire tourner le marteau-piqueur, pointe posée sur la case.
+- Main gauche : le laser vise une case, gâchette gauche pour poser ou
+  enlever un drapeau.
+- Joystick gauche : avancer. Joystick droit : tourner.
+- Menu : nouvelle partie. A ou X après une partie finie : rejouer.
+
+## Mode bureau (sans casque)
+
+Clic gauche casser, clic droit drapeau, ZQSD ou WASD pour marcher, Tab pour
+changer d'outil, R pour une nouvelle partie.
+
+## Compilation
+
+GitHub Actions compile à chaque push : `demineur_vr_quest_apk` (Quest),
+`demineur_vr_windows` (garder le .exe et le .dll ensemble) et `captures`.
