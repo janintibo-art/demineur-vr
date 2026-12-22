@@ -3,3 +3,5 @@
 /addons/godotopenxrvendors/
 /android/
 export_credentials.cfg
+*.jks
+*.keystore
