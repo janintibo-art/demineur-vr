@@ -234,3 +234,15 @@ func _emitter(count: int, lifetime: float, pm: ParticleProcessMaterial, mesh: Me
 	p.amount_ratio = 0.05
 	add_child(p)
 	return p
+
+
+## Arrete la meteo (mode Cube : on est dans une piece fermee).
+func disable() -> void:
+	intensity = 0.0
+	_target = 0.0
+	_flash = 0.0
+	_apply()
+	set_process(false)
+	visible = false
+	if _sound:
+		_sound.stop()

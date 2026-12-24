@@ -80,6 +80,26 @@ static func delete_maze() -> void:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(MAZE))
 
 
+const CUBE := "user://cube.json"
+
+
+static func has_cube() -> bool:
+	return FileAccess.file_exists(CUBE)
+
+
+static func load_cube() -> Dictionary:
+	return _read(CUBE)
+
+
+static func save_cube(d: Dictionary) -> void:
+	_write(CUBE, d)
+
+
+static func delete_cube() -> void:
+	if FileAccess.file_exists(CUBE):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(CUBE))
+
+
 static func load_scores() -> Dictionary:
 	return _read(SCORES)
 

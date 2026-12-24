@@ -10,30 +10,34 @@ extends RefCounted
 
 
 ## mine : une case par entree (true = mine). start : indice de la premiere case.
-static func solvable(w: int, h: int, mine: Array, start: int) -> bool:
+## table : voisines de chaque case (PackedInt32Array) ; vide = grille plate.
+static func solvable(w: int, h: int, mine: Array, start: int, table: Array = []) -> bool:
 	var n := w * h
-	var nb: Array = []
-	nb.resize(n)
+	var nb: Array = table
+	if nb.is_empty():
+		nb = []
+		nb.resize(n)
+		for i in n:
+			var x := i % w
+			var y := i / w
+			var lst := PackedInt32Array()
+			for dy in range(-1, 2):
+				for dx in range(-1, 2):
+					if dx == 0 and dy == 0:
+						continue
+					var nx := x + dx
+					var ny := y + dy
+					if nx >= 0 and ny >= 0 and nx < w and ny < h:
+						lst.append(ny * w + nx)
+			nb[i] = lst
 	var adj := PackedInt32Array()
 	adj.resize(n)
 	var total_mines := 0
 	for i in n:
-		var x := i % w
-		var y := i / w
-		var lst := PackedInt32Array()
 		var count := 0
-		for dy in range(-1, 2):
-			for dx in range(-1, 2):
-				if dx == 0 and dy == 0:
-					continue
-				var nx := x + dx
-				var ny := y + dy
-				if nx >= 0 and ny >= 0 and nx < w and ny < h:
-					var j := ny * w + nx
-					lst.append(j)
-					if mine[j]:
-						count += 1
-		nb[i] = lst
+		for j in nb[i]:
+			if mine[j]:
+				count += 1
 		adj[i] = count
 		if mine[i]:
 			total_mines += 1
@@ -106,19 +110,14 @@ static func solvable(w: int, h: int, mine: Array, start: int) -> bool:
 			for a in active:
 				var ha: Dictionary = info[a][0]
 				var ma: int = info[a][1]
-				var ax := a % w
-				var ay := a / w
-				for dy in range(-2, 3):
-					for dx in range(-2, 3):
-						if dx == 0 and dy == 0:
-							continue
-						var bx := ax + dx
-						var by := ay + dy
-						if bx < 0 or by < 0 or bx >= w or by >= h:
-							continue
-						var b := by * w + bx
-						if not info.has(b):
-							continue
+				# chiffres proches : voisins des voisines cachees de a
+				var near := {}
+				for j in ha:
+					for k in nb[j]:
+						if k != a and info.has(k):
+							near[k] = true
+				for b in near:
+					if true:
 						var hb: Dictionary = info[b][0]
 						var mb: int = info[b][1]
 						# les cachees de a sont-elles toutes chez b ?

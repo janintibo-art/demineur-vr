@@ -6,6 +6,7 @@ extends Node3D
 var board: Board
 var decor: Decor
 var maze: Maze
+var cube: CubeRoom
 var player: Player
 var menu: Menu3D
 var panel: Label3D
@@ -95,10 +96,16 @@ func _is_maze() -> bool:
 	return settings.get("mode", "classique") == "labyrinthe"
 
 
+func _is_cube() -> bool:
+	return settings.get("mode", "classique") == "cube"
+
+
 func _set_theme(i: int) -> void:
 	var size := Vector2(board.size_x(), board.size_z()) * 0.5
 	if maze:
 		size = maze.half_size() + Vector2(1.0, 1.0)
+	elif cube:
+		size = Vector2.ONE * (cube.inner_half() + 1.0)
 	if i == _theme and size == _decor_size and decor != null:
 		return
 	_theme = i
@@ -110,6 +117,10 @@ func _set_theme(i: int) -> void:
 	add_child(decor)
 	move_child(decor, 0)
 	board.set_vein_color(Themes.theme(i)["veins"])
+	if cube:
+		# Dans la piece fermee : pas de pluie a travers le plafond
+		decor.weather.disable()
+		cube.board.set_vein_color(Themes.theme(i)["veins"])
 	Music.play_theme(i)
 
 
@@ -120,8 +131,15 @@ func _new_game() -> void:
 		maze.queue_free()
 		maze = null
 		player.maze = null
+	if cube:
+		cube.queue_free()
+		cube = null
+		player.set_cube(null)
 	if _is_maze():
 		_new_maze()
+		return
+	if _is_cube():
+		_new_cube()
 		return
 	board.visible = true
 	_panel_root.visible = true
@@ -170,6 +188,72 @@ func _new_maze(resume: Dictionary = {}) -> void:
 		_flash("Trouve la SORTIE !\nCasse les murs-demineurs pour passer.", 5.0)
 	else:
 		_flash("Labyrinthe repris !\nMurs ouverts : %d / %d" % [maze.opened, maze.total_gates], 4.0)
+
+
+func _new_cube(resume: Dictionary = {}) -> void:
+	board.visible = false
+	board.set_paused(true)
+	_panel_root.visible = false
+	help.visible = false
+	if resume.is_empty():
+		SaveData.delete_cube()
+	settings["difficulte"] = mini(int(settings["difficulte"]), CubeRoom.SIZES.size() - 1)
+	cube = CubeRoom.new()
+	cube.setup(int(settings["difficulte"]), int(settings["decor"]))
+	add_child(cube)
+	if not resume.is_empty():
+		cube.import_state(resume.get("plateau", {}))
+	player.set_cube(cube)
+	cube.board.changed.connect(_on_cube_changed)
+	cube.board.game_lost.connect(_on_cube_lost)
+	cube.board.game_won.connect(_on_cube_won)
+	_theme = -1
+	_set_theme(int(settings["decor"]))
+	player.reset_highlight()
+	player.place_start()
+	_close_menu()
+	if resume.is_empty():
+		var tip := "Gachette du rayon : casser de loin." if xr_mode else "Vise et clique, meme au plafond."
+		_flash("Le sol, les murs et le plafond\nsont un seul demineur !\n" + tip, 6.0)
+	else:
+		_flash("Cube repris !", 3.0)
+
+
+func _resume_cube() -> void:
+	var d := SaveData.load_cube()
+	if d.is_empty():
+		return
+	settings["mode"] = "cube"
+	settings["difficulte"] = int(d.get("difficulte", 1))
+	settings["decor"] = int(d.get("decor", 0))
+	SaveData.save_settings(settings)
+	_message = ""
+	_fireworks_left = 0
+	if cube:
+		cube.queue_free()
+		cube = null
+	_new_cube(d)
+
+
+func _on_cube_changed() -> void:
+	if cube and cube.board.state == Board.State.PLAYING:
+		_save_game()
+
+
+func _on_cube_lost(_pos: Vector3) -> void:
+	SaveData.delete_cube()
+	SaveData.add_result("cube_%d" % int(settings["difficulte"]), false, cube.board.elapsed())
+	_flash("BOUM !\nLe cube a saute.\nA ou X : rejouer", 8.0)
+	_menu_later(6.0)
+
+
+func _on_cube_won() -> void:
+	SaveData.delete_cube()
+	var t := cube.board.elapsed()
+	var rank := SaveData.add_result("cube_%d" % int(settings["difficulte"]), true, t)
+	_flash("CUBE NETTOYE !\nTemps : %s%s" % [SaveData.format_time(t), "\nNOUVEAU RECORD !" if rank == 1 else ""], 8.0)
+	_victory_show("CUBE RESOLU !", rank == 1)
+	_menu_later(9.0)
 
 
 func _resume_maze() -> void:
@@ -250,6 +334,10 @@ func _resume_saved() -> void:
 
 
 func _save_game() -> void:
+	if cube != null:
+		if cube.board.state == Board.State.PLAYING and _capture_dir == "":
+			SaveData.save_cube({"difficulte": settings["difficulte"], "decor": settings["decor"], "plateau": cube.export_state()})
+		return
 	if maze != null:
 		if not maze.done and _capture_dir == "":
 			var d := maze.export_state(player.head_position())
@@ -301,7 +389,7 @@ func _menu_later(sec: float) -> void:
 		return
 	_menu_after_end = get_tree().create_timer(sec)
 	_menu_after_end.timeout.connect(func() -> void:
-		if (board.is_over() or (maze != null and maze.done)) and not menu.visible:
+		if (board.is_over() or (maze != null and maze.done) or (cube != null and cube.board.is_over())) and not menu.visible:
 			_open_menu())
 
 
@@ -320,7 +408,9 @@ func _victory_show(title: String, record: bool) -> void:
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.no_depth_test = true
 	add_child(label)
-	label.global_position = head + fwd * 6.0 + Vector3(0, 1.2, 0)
+	label.global_position = head + fwd * (minf(6.0, cube.inner_half()) if cube else 6.0) + Vector3(0, 1.2, 0)
+	if cube:
+		label.pixel_size = 0.004
 	label.scale = Vector3.ONE * 0.01
 	var tw := label.create_tween()
 	tw.tween_property(label, "scale", Vector3.ONE * 1.25, 0.45).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
@@ -354,6 +444,9 @@ func _launch_firework() -> void:
 	var pos := Vector3(_rng.randf_range(-hx, hx), _rng.randf_range(10, 18), _rng.randf_range(-board.size_z() * 0.5 - 6.0, -4.0))
 	if maze:
 		pos = player.head_position() + Vector3(_rng.randf_range(-12, 12), _rng.randf_range(9, 16), _rng.randf_range(-12, 12))
+	elif cube:
+		var ch := cube.inner_half() - 1.0
+		pos = Vector3(_rng.randf_range(-ch, ch), _rng.randf_range(2.5, cube.inner_half() * 2.0 - 1.5), _rng.randf_range(-ch, ch))
 	Fx.firework(self, pos, colors[_rng.randi_range(0, colors.size() - 1)])
 	Sfx.play("feu_artifice", pos, 4.0, _rng.randf_range(0.8, 1.2))
 	get_tree().create_timer(_rng.randf_range(0.3, 0.7)).timeout.connect(_launch_firework)
@@ -369,7 +462,9 @@ func _toggle_menu() -> void:
 
 
 func _open_menu() -> void:
-	if maze == null:
+	if cube:
+		cube.board.set_paused(true)
+	elif maze == null:
 		board.set_paused(true)
 	_save_game()
 	_build_menu()
@@ -380,7 +475,9 @@ func _open_menu() -> void:
 
 func _close_menu() -> void:
 	menu.visible = false
-	if maze == null:
+	if cube:
+		cube.board.set_paused(false)
+	elif maze == null:
 		board.set_paused(false)
 
 
@@ -388,8 +485,10 @@ func _build_menu() -> void:
 	menu.clear()
 	menu.add_label("DEMINEUR GEANT", Vector2(0, 0.87), 72)
 	var lab := _is_maze()
-	menu.add_button("mode_classique", "Mode Classique", Vector2(-0.48, 0.71), Vector2(0.9, 0.13), "normal" if lab else "selected", 36)
-	menu.add_button("mode_labyrinthe", "Mode Labyrinthe", Vector2(0.48, 0.71), Vector2(0.9, 0.13), "selected" if lab else "normal", 36)
+	var cub := _is_cube()
+	menu.add_button("mode_classique", "Classique", Vector2(-0.64, 0.71), Vector2(0.6, 0.13), "selected" if not lab and not cub else "normal", 34)
+	menu.add_button("mode_labyrinthe", "Labyrinthe", Vector2(0.0, 0.71), Vector2(0.6, 0.13), "selected" if lab else "normal", 34)
+	menu.add_button("mode_cube", "Cube", Vector2(0.64, 0.71), Vector2(0.6, 0.13), "selected" if cub else "normal", 34)
 	menu.add_label("Difficulte", Vector2(0, 0.57), 40, Color(0.8, 0.8, 0.9))
 	var xs := [-0.72, -0.24, 0.24, 0.72]
 	if lab:
@@ -399,6 +498,11 @@ func _build_menu() -> void:
 			var ms: Dictionary = Maze.SIZES[i]
 			var txt5 := "%s %dx%d\n%d murs" % [ms["nom"], ms["n"], ms["n"], int(ms["portes"]) + int(ms.get("leurres", 0))]
 			menu.add_button("diff_%d" % i, txt5, Vector2(xs5[i], 0.43), Vector2(0.37, 0.17), "selected" if i == int(settings["difficulte"]) else "normal", 26)
+	elif cub:
+		for i in CubeRoom.SIZES.size():
+			var cs: Dictionary = CubeRoom.SIZES[i]
+			var txtc := "%s\n%d mines" % [cs["nom"], cs["mines"]]
+			menu.add_button("diff_%d" % i, txtc, Vector2(xs[i], 0.43), Vector2(0.46, 0.17), "selected" if i == int(settings["difficulte"]) else "normal", 30)
 	else:
 		for i in Themes.DIFFICULTIES.size():
 			var d: Dictionary = Themes.DIFFICULTIES[i]
@@ -409,12 +513,16 @@ func _build_menu() -> void:
 		var t: Dictionary = Themes.LIST[i]
 		menu.add_button("decor_%d" % i, t["court"], Vector2(xs[i], 0.15), Vector2(0.46, 0.13), "selected" if i == _theme else "normal", 34)
 	menu.add_button("new", "Nouvelle partie", Vector2(-0.48, -0.06), Vector2(0.9, 0.17))
-	var in_game := board.state == Board.State.PLAYING and maze == null
-	if maze != null and not maze.done:
+	var in_game := board.state == Board.State.PLAYING and maze == null and cube == null
+	if cube != null and cube.board.state == Board.State.PLAYING:
+		menu.add_button("close", "Continuer le cube", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
+	elif maze != null and not maze.done:
 		menu.add_button("close", "Continuer le labyrinthe", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
 	elif in_game:
 		menu.add_button("close", "Continuer la partie", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
-	elif SaveData.has_game() and not lab:
+	elif SaveData.has_cube() and cub and cube == null:
+		menu.add_button("resume_cube", "Reprendre le cube", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
+	elif SaveData.has_game() and not lab and not cub:
 		menu.add_button("resume", "Reprendre la sauvegarde", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
 	elif SaveData.has_maze() and lab:
 		menu.add_button("resume_maze", "Reprendre le labyrinthe", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
@@ -433,6 +541,8 @@ func _build_menu() -> void:
 	if lab:
 		dname = Maze.SIZES[clampi(int(settings["difficulte"]), 0, Maze.SIZES.size() - 1)]["nom"]
 		menu.scores_label.text = SaveData.scores_text("laby_%d" % int(settings["difficulte"]), "Labyrinthe %s" % dname)
+	elif cub:
+		menu.scores_label.text = SaveData.scores_text("cube_%d" % int(settings["difficulte"]), "Cube %s" % dname)
 	else:
 		menu.scores_label.text = SaveData.scores_text(str(int(settings["difficulte"])), "Niveau %s" % dname)
 
@@ -460,6 +570,8 @@ func _on_menu(id: String) -> void:
 		_resume_saved()
 	elif id == "resume_maze":
 		_resume_maze()
+	elif id == "resume_cube":
+		_resume_cube()
 	elif id == "close":
 		_close_menu()
 	elif id.begins_with("opt_"):
@@ -568,6 +680,14 @@ func _refresh() -> void:
 		panel.text = "%s\n%s" % [head, stats]
 	player.game_over = board.is_over()
 	player.status_text = stats.replace("     ", "\n")
+	if cube:
+		var cb := cube.board
+		player.game_over = cb.is_over()
+		stats = "Cube %s     Mines : %d     Temps : %s" % [CubeRoom.size_info(int(settings["difficulte"]))["nom"], cb.mines_left(), SaveData.format_time(cb.elapsed())]
+		player.status_text = "Mines : %d\n%s" % [cb.mines_left(), SaveData.format_time(cb.elapsed())]
+		if _flash_left > 0.0:
+			player.status_text = _flash_text
+			stats += "\n" + _flash_text
 	if maze:
 		player.game_over = maze.done
 		stats = "Murs ouverts : %d / %d     Temps : %s" % [maze.opened, maze.total_gates, SaveData.format_time(maze.elapsed())]
@@ -627,6 +747,10 @@ func _run_capture() -> void:
 	await _wait(0.8)
 	await _shot("01_menu")
 	_close_menu()
+	if OS.has_environment("CUBEONLY"):
+		await _cube_part()
+		get_tree().quit()
+		return
 
 	var names := ["02_crepuscule", "03_volcan", "04_banquise", "05_nuit"]
 	for i in names.size():
@@ -855,5 +979,87 @@ func _ambiance_part() -> void:
 	await _shot("26_victoire")
 	await _wait(8.3)
 	await _shot("27_bouquet_final")
+	await _cube_part()
 	settings["mode"] = "classique"
 	get_tree().quit()
+
+
+func _cube_part() -> void:
+	# Mode Cube
+	settings["mode"] = "cube"
+	settings["difficulte"] = 1
+	settings["decor"] = 3
+	_new_game()
+	await _wait(1.5)
+	var cb := cube.board
+	# Verification des voisines a travers les aretes et les coins
+	var corner := Vector2i(0, 0)
+	var edge := Vector2i(2, 0)
+	var mid := Vector2i(2, 2)
+	print("Test cube voisines : coin=", cb.neighbors(corner).size(), " arete=", cb.neighbors(edge).size(), " milieu=", cb.neighbors(mid).size())
+	var sym := true
+	for i in cb.W * cb.H:
+		for nb in cb.neighbors(cb.coord(i)):
+			if not cb.neighbors(nb).has(cb.coord(i)):
+				sym = false
+	print("Test cube symetrie : ", sym)
+	_open_menu()
+	await _wait(0.8)
+	await _shot("28_menu_cube")
+	_close_menu()
+	# Premier coup au sol, au milieu
+	var n := cube.n
+	cb.hit(Vector2i(n / 2, n / 2), 2)
+	await _wait(2.0)
+	print("Test cube logique : ", cb.last_logical, " essais=", cb.last_attempts, " revelees=", cb.revealed_count)
+	# Le rayon : viser le plafond depuis le joueur
+	var head := player.head_position()
+	var aim_ceiling := cb.ray_aim(head, Vector3(0.1, 1, 0.05).normalized(), "intacte")
+	var aim_wall := cb.ray_aim(head, Vector3(0, 0.3, -1).normalized(), "intacte")
+	print("Test cube visee : plafond face=", cb.face_of(aim_ceiling["cell"]) if not aim_ceiling.is_empty() else -1, " mur face=", cb.face_of(aim_wall["cell"]) if not aim_wall.is_empty() else -1)
+	# Resoudre une bonne partie en placant les drapeaux autour des chiffres
+	for i in cb.mine.size():
+		if cb.mine[i]:
+			for nb in cb.neighbors(cb.coord(i)):
+				if cb.revealed[cb.idx(nb)]:
+					cb.toggle_flag(cb.coord(i))
+					break
+	await _wait(0.5)
+	var L := n * CubeRoom.CELL
+	player.set_view(Vector3(0, 1.7, L * 0.5 - 0.8), Vector3(0, L * 0.35, -L * 0.5))
+	await _wait(0.6)
+	await _shot("29_cube_vue")
+	# Casser des cases du plafond et des murs
+	for f in [1, 2, 4]:
+		for k in 3:
+			var c := Vector2i(1 + k, f * n + 2)
+			if not cb.mine[cb.idx(c)] and not cb.revealed[cb.idx(c)]:
+				cb.hit(c, 2)
+	await _wait(1.5)
+	player.set_view(Vector3(L * 0.25, 1.6, L * 0.25), Vector3(-L * 0.3, L * 0.9, -L * 0.3))
+	await _wait(0.6)
+	await _shot("30_cube_plafond")
+	# Sauvegarde et reprise
+	var revealed_before := cb.revealed_count
+	_save_game()
+	_capture_save_cube(cb)
+	settings["mode"] = "classique"
+	_new_game()
+	await _wait(0.5)
+	_resume_cube()
+	await _wait(1.0)
+	print("Test cube reprise : avant=", revealed_before, " apres=", cube.board.revealed_count, " etat=", cube.board.state)
+	SaveData.delete_cube()
+	# Victoire : tout casser
+	var cb2 := cube.board
+	for i in cb2.mine.size():
+		if not cb2.mine[i] and not cb2.revealed[i] and cb2.is_playing():
+			cb2.hit(cb2.coord(i), 2)
+	await _wait(1.3)
+	print("Test cube victoire : etat=", cb2.state)
+	await _shot("31_cube_victoire")
+	settings["mode"] = "classique"
+
+
+func _capture_save_cube(cb: Board) -> void:
+	SaveData.save_cube({"difficulte": settings["difficulte"], "decor": settings["decor"], "plateau": cb.export_state()})

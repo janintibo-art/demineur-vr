@@ -7,7 +7,7 @@ signal restart_requested
 signal menu_requested
 signal tool_changed(tool_name: String)
 
-enum ToolKind { PIOCHE, MARTEAU }
+enum ToolKind { PIOCHE, MARTEAU, RAYON }
 
 const MOVE_SPEED := 2.6
 const SNAP_ANGLE := deg_to_rad(30.0)
@@ -17,6 +17,9 @@ const TELEPORT_RANGE := 10.0
 
 var board: Board
 var maze: Maze
+var cube: CubeRoom
+var _beam: MeshInstance3D
+var _ray_held := false
 var menu: Menu3D
 var game_over := false
 var status_text := ""
@@ -95,6 +98,8 @@ func place_start() -> void:
 	var start := Vector3(0, 0, board.size_z() * 0.5 + 1.2)
 	if maze:
 		start = maze.start_pos
+	elif cube:
+		start = Vector3(0, 0, cube.inner_half() - 1.6)
 	if xr_mode:
 		origin.rotation = Vector3.ZERO
 		origin.global_position = start
@@ -199,7 +204,7 @@ func _make_target_ring() -> MeshInstance3D:
 
 func _on_right_button(btn: String) -> void:
 	if btn == "by_button":
-		_select_tool(ToolKind.MARTEAU if tool == ToolKind.PIOCHE else ToolKind.PIOCHE)
+		_next_tool()
 	elif btn == "ax_button" and game_over:
 		restart_requested.emit()
 	elif btn == "trigger_click" and _menu_open():
@@ -225,7 +230,7 @@ func _on_left_button(btn: String) -> void:
 	elif btn == "ax_button" and game_over:
 		restart_requested.emit()
 	elif btn == "by_button":
-		_select_tool(ToolKind.MARTEAU if tool == ToolKind.PIOCHE else ToolKind.PIOCHE)
+		_next_tool()
 
 
 func _xr_process(delta: float) -> void:
@@ -294,6 +299,13 @@ func _teleport_process(stick: Vector2) -> void:
 				if not maze.is_blocked(p, 0.3) and not maze.line_blocked(Vector3(cam.x, 0, cam.z), p):
 					_tele_target = p
 					_tele_ok = true
+			elif flat.length() <= TELEPORT_RANGE and cube != null:
+				var lim := cube.inner_half() - 0.5
+				p.x = clampf(p.x, -lim, lim)
+				p.z = clampf(p.z, -lim, lim)
+				p.y = 0.0
+				_tele_target = p
+				_tele_ok = true
 			elif flat.length() <= TELEPORT_RANGE:
 				var lim_x := board.size_x() * 0.5 + 2.2
 				var lim_z := board.size_z() * 0.5 + 2.2
@@ -421,11 +433,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ESCAPE, KEY_M:
 				menu_requested.emit()
 			KEY_TAB, KEY_E:
-				_select_tool(ToolKind.MARTEAU if tool == ToolKind.PIOCHE else ToolKind.PIOCHE)
+				_next_tool()
 			KEY_1:
 				_select_tool(ToolKind.PIOCHE)
 			KEY_2:
 				_select_tool(ToolKind.MARTEAU)
+			KEY_3:
+				if cube:
+					_select_tool(ToolKind.RAYON)
 			KEY_R:
 				restart_requested.emit()
 
@@ -526,6 +541,11 @@ func _clamp_and_follow_floor(node: Node3D, head_pos: Vector3, delta: float) -> v
 		p.x += pushed.x - head_pos.x
 		p.z += pushed.z - head_pos.z
 		maze.check_exit(pushed)
+	elif cube:
+		var lim := cube.inner_half() - 0.4
+		var off2 := head_pos - p
+		p.x = clampf(head_pos.x, -lim, lim) - off2.x
+		p.z = clampf(head_pos.z, -lim, lim) - off2.z
 	else:
 		var lim_x := board.size_x() * 0.5 + 2.2
 		var lim_z := board.size_z() * 0.5 + 2.2
@@ -553,6 +573,9 @@ func _plane_hit(from: Vector3, dir: Vector3, y: float) -> Vector3:
 func _targets() -> Array[Board]:
 	if maze:
 		return maze.active_gates()
+	if cube:
+		var cb: Array[Board] = [cube.board]
+		return cb
 	var out: Array[Board] = [board]
 	return out
 
@@ -583,13 +606,84 @@ func _set_highlight(h: Dictionary) -> void:
 	if b != null and b.is_playing():
 		_target_ring.visible = true
 		var s := b.cell / 1.6
-		_target_ring.global_transform = Transform3D(b.global_transform.basis * Basis.from_scale(Vector3(s, 0.2, s)), b.cell_point(h["cell"], 0.03))
+		_target_ring.global_transform = Transform3D(b.cell_basis(h["cell"]) * Basis.from_scale(Vector3(s, 0.2, s)), b.cell_point(h["cell"], 0.03))
 	else:
 		_target_ring.visible = false
 
 
 func _tool_name() -> String:
-	return "Pioche" if tool == ToolKind.PIOCHE else "Marteau-piqueur"
+	return ["Pioche", "Marteau-piqueur", "Rayon"][tool]
+
+
+## Outil suivant (le rayon n'existe que dans le mode Cube).
+func _next_tool() -> void:
+	var count := 3 if cube else 2
+	_select_tool((tool + 1) % count)
+
+
+## Entree ou sortie du mode Cube.
+func set_cube(c: CubeRoom) -> void:
+	cube = c
+	if cube == null and tool == ToolKind.RAYON:
+		_select_tool(ToolKind.PIOCHE)
+	if _beam:
+		_beam.visible = false
+
+
+## Rayon (mode Cube) : vise une case de loin, gachette = la casser.
+func _ray_process(ctrl: XRController3D) -> void:
+	var gun: Node3D = _tools[ToolKind.RAYON]
+	var from := _tip().global_position
+	var dir := -gun.global_transform.basis.z
+	var h := _aim(from, dir)
+	var nb := {} if not h.is_empty() else _aim(from, dir, "chiffre")
+	var end := from + dir * 12.0
+	if not h.is_empty():
+		end = h["point"]
+	elif not nb.is_empty():
+		end = nb["point"]
+	_place_beam(from, end)
+	var trig := ctrl.get_float("trigger")
+	if trig > 0.6 and not _ray_held:
+		_ray_held = true
+		if not h.is_empty():
+			Fx.sparks(self, h["point"], 24)
+			ctrl.trigger_haptic_pulse("haptic", 0.0, 0.8, 0.08, 0.0)
+			(h["board"] as Board).hit(h["cell"], 2)
+		elif not nb.is_empty():
+			Fx.sparks(self, nb["point"], 12)
+			ctrl.trigger_haptic_pulse("haptic", 0.0, 0.6, 0.06, 0.0)
+			(nb["board"] as Board).chord(nb["cell"])
+	elif trig < 0.3:
+		_ray_held = false
+
+
+func _place_beam(from: Vector3, to: Vector3) -> void:
+	if _beam == null:
+		_beam = MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = 0.008
+		cyl.bottom_radius = 0.008
+		cyl.height = 1.0
+		cyl.radial_segments = 6
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.albedo_color = Color(0.4, 1.0, 1.0, 0.75)
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		cyl.material = m
+		_beam.mesh = cyl
+		_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(_beam)
+	var length_m := from.distance_to(to)
+	if length_m < 0.01:
+		_beam.visible = false
+		return
+	_beam.visible = true
+	var dir := (to - from).normalized()
+	var b := Basis()
+	if absf(dir.dot(Vector3.UP)) < 0.999:
+		b = Basis(Vector3.UP.cross(dir).normalized(), Vector3.UP.angle_to(dir))
+	_beam.global_transform = Transform3D(b * Basis.from_scale(Vector3(1, length_m, 1)), (from + to) * 0.5)
 
 
 func _select_tool(kind: int) -> void:
@@ -610,6 +704,11 @@ func _tip() -> Node3D:
 
 ## Detection des coups en VR, a partir de la pointe de l'outil.
 func _tool_process(delta: float, ctrl: XRController3D) -> void:
+	if tool == ToolKind.RAYON:
+		_ray_process(ctrl)
+		return
+	if _beam:
+		_beam.visible = false
 	_hit_cooldown = maxf(0.0, _hit_cooldown - delta)
 	var tip := _tip().global_position
 	var vel := (tip - _tip_prev) / maxf(delta, 0.001)
@@ -701,6 +800,7 @@ func _drill_off() -> void:
 func _build_tools() -> void:
 	_tools[ToolKind.PIOCHE] = _make_pickaxe()
 	_tools[ToolKind.MARTEAU] = _make_jackhammer()
+	_tools[ToolKind.RAYON] = _make_raygun()
 	for k in _tools:
 		_tool_root.add_child(_tools[k])
 
@@ -817,6 +917,44 @@ func _make_jackhammer() -> Node3D:
 	tip.name = "Pointe"
 	tip.position = Vector3(0, 0, -0.92)
 	root.add_child(tip)
+	return root
+
+
+func _make_raygun() -> Node3D:
+	var root := Node3D.new()
+	var body := _mat(Color(0.2, 0.22, 0.28), 0.8, 0.3)
+	var glow := StandardMaterial3D.new()
+	glow.albedo_color = Color(0.3, 1.0, 1.0)
+	glow.emission_enabled = true
+	glow.emission = Color(0.3, 1.0, 1.0)
+	glow.emission_energy_multiplier = 3.0
+	var grip := BoxMesh.new()
+	grip.size = Vector3(0.04, 0.11, 0.05)
+	grip.material = body
+	_part(root, grip, Vector3(0, -0.04, 0.02), Vector3(15, 0, 0))
+	var barrel := CylinderMesh.new()
+	barrel.top_radius = 0.025
+	barrel.bottom_radius = 0.032
+	barrel.height = 0.24
+	barrel.material = body
+	_part(root, barrel, Vector3(0, 0.02, -0.1), Vector3(-90, 0, 0))
+	for k in 3:
+		var ring := CylinderMesh.new()
+		ring.top_radius = 0.036
+		ring.bottom_radius = 0.036
+		ring.height = 0.012
+		ring.material = glow
+		_part(root, ring, Vector3(0, 0.02, -0.04 - k * 0.06), Vector3(-90, 0, 0))
+	var nozzle := SphereMesh.new()
+	nozzle.radius = 0.02
+	nozzle.height = 0.04
+	nozzle.material = glow
+	_part(root, nozzle, Vector3(0, 0.02, -0.225), Vector3.ZERO)
+	var tip := Node3D.new()
+	tip.name = "Pointe"
+	tip.position = Vector3(0, 0.02, -0.25)
+	root.add_child(tip)
+	root.visible = false
 	return root
 
 

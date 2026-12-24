@@ -21,6 +21,18 @@ Expert 20×20), le décor (Crépuscule, Volcan, Banquise, Nuit), la musique,
 et on reprend la partie sauvegardée. La partie en cours est sauvegardée
 automatiquement ; les meilleurs temps sont affichés à droite du menu.
 
+## Mode Cube
+
+Choisis « Cube » dans le menu : tu es enfermé dans une pièce dont le sol,
+les quatre murs et le plafond forment un seul démineur. Les chiffres comptent
+aussi les mines de l'autre côté des arêtes et des coins (une case de coin a
+7 voisines, une case d'arête 8). Le sol et le bas des murs se cassent à la
+pioche ; pour le haut des murs et le plafond, prends le Rayon (3e outil,
+bouton B pour changer d'outil) et appuie sur la gâchette droite en visant la
+case. En mode bureau, vise et clique, même au plafond (touche 3 : Rayon).
+Quatre tailles : de 150 cases (16 mines) à 384 cases (70 mines). La partie
+est sauvegardée et les meilleurs temps sont rangés à part.
+
 ## Ambiance
 
 La météo change toute seule : des périodes calmes, puis la tempête monte et

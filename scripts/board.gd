@@ -80,6 +80,156 @@ func configure(w: int, h: int, mines: int, p_cell: float = 1.6, p_tile_h: float 
 	cell = p_cell
 	tile_h = p_tile_h
 	compact = p_compact
+	cube_n = 0
+
+
+# ---------------------------------------------------------------- Cube
+## Mode Cube : les 6 faces interieures d'une piece forment un seul demineur.
+## Les cases sont rangees face par face : W = n, H = 6 n (face = y / n).
+## Les voisines passent d'une face a l'autre par les aretes et les coins.
+var cube_n := 0
+var _cube_nb: Array = []          ## par case : Array[Vector2i] des voisines
+var _face_xf: Array[Transform3D] = []   ## par face : repere local (x, normale vers l'interieur, z)
+
+
+func configure_cube(n: int, mines: int, p_cell: float, p_tile_h: float) -> void:
+	configure(n, n * 6, mines, p_cell, p_tile_h, true)
+	cube_n = n
+	_build_cube_tables()
+
+
+func _build_cube_tables() -> void:
+	var n := cube_n
+	var half := n * 0.5
+	# centre de chaque face (en cases) et ses axes : x, normale, z (z = vers le bas sur les murs)
+	var faces := [
+		[Vector3(0, 0, 0), Vector3.RIGHT, Vector3.UP, Vector3.BACK],            # sol
+		[Vector3(0, n, 0), Vector3.RIGHT, Vector3.DOWN, Vector3.FORWARD],       # plafond
+		[Vector3(0, half, -half), Vector3.RIGHT, Vector3.BACK, Vector3.DOWN],   # mur nord
+		[Vector3(0, half, half), Vector3.LEFT, Vector3.FORWARD, Vector3.DOWN],  # mur sud
+		[Vector3(-half, half, 0), Vector3.FORWARD, Vector3.RIGHT, Vector3.DOWN],# mur ouest
+		[Vector3(half, half, 0), Vector3.BACK, Vector3.LEFT, Vector3.DOWN],     # mur est
+	]
+	_face_xf.clear()
+	for f in faces:
+		_face_xf.append(Transform3D(Basis(f[1], f[2], f[3]), f[0]))
+	# position 3D (en cases) du centre de chaque case, puis voisines = distance de Tchebychev <= 1
+	var pos: Array[Vector3] = []
+	var grid := {}
+	for i in W * H:
+		var c := coord(i)
+		var f := c.y / n
+		var u := c.x
+		var v := c.y % n
+		var xf := _face_xf[f]
+		var p := xf.origin + xf.basis.x * (u + 0.5 - half) + xf.basis.z * (v + 0.5 - half)
+		pos.append(p)
+		var key := Vector3i(floori(p.x), floori(p.y), floori(p.z))
+		if not grid.has(key):
+			grid[key] = []
+		grid[key].append(i)
+	_cube_nb.clear()
+	for i in W * H:
+		var p := pos[i]
+		var out: Array[Vector2i] = []
+		var k0 := Vector3i(floori(p.x), floori(p.y), floori(p.z))
+		for dx in range(-2, 3):
+			for dy in range(-2, 3):
+				for dz in range(-2, 3):
+					var key := k0 + Vector3i(dx, dy, dz)
+					if not grid.has(key):
+						continue
+					for j in grid[key]:
+						if j == i:
+							continue
+						var d: Vector3 = (pos[j] - p).abs()
+						if maxf(d.x, maxf(d.y, d.z)) <= 1.01:
+							out.append(coord(j))
+		_cube_nb.append(out)
+
+
+func face_of(c: Vector2i) -> int:
+	return c.y / cube_n if cube_n > 0 else 0
+
+
+## Repere local d'une case : origine sur le dessus de la case, axe Y vers le joueur.
+func cell_xf(c: Vector2i) -> Transform3D:
+	if cube_n == 0:
+		return Transform3D(Basis(), Vector3((c.x + 0.5) * cell - size_x() * 0.5, 0.0, (c.y + 0.5) * cell - size_z() * 0.5))
+	var half := cube_n * 0.5
+	var xf := _face_xf[c.y / cube_n]
+	var p := xf.origin + xf.basis.x * (c.x + 0.5 - half) + xf.basis.z * (c.y % cube_n + 0.5 - half)
+	return Transform3D(xf.basis, p * cell)
+
+
+## Orientation d'une case dans le monde (pour l'anneau de visee).
+func cell_basis(c: Vector2i) -> Basis:
+	return global_transform.basis * cell_xf(c).basis
+
+
+func neighbors_table() -> Array:
+	var out: Array = []
+	for i in W * H:
+		var lst := PackedInt32Array()
+		for nb in neighbors(coord(i)):
+			lst.append(idx(nb))
+		out.append(lst)
+	return out
+
+
+func _cube_ray(from: Vector3, dir: Vector3, kind: String, max_dist: float) -> Dictionary:
+	var inv := global_transform.affine_inverse()
+	var lf := inv * from
+	var ld := inv.basis * dir
+	var half := cube_n * 0.5
+	var best := {}
+	var best_t := INF
+	for f in 6:
+		var xf := _face_xf[f]
+		var nrm := xf.basis.y
+		var den := ld.dot(nrm)
+		if den > -0.02:
+			continue
+		var plane_p := xf.origin * cell + nrm * (0.0 if kind == "intacte" else -tile_h)
+		var t := (plane_p - lf).dot(nrm) / den
+		if t < 0.0 or t >= best_t:
+			continue
+		var q := lf + ld * t
+		var rel := q - xf.origin * cell
+		var u := int(floor(rel.dot(xf.basis.x) / cell + half))
+		var v := int(floor(rel.dot(xf.basis.z) / cell + half))
+		if u < 0 or v < 0 or u >= cube_n or v >= cube_n:
+			continue
+		var c := Vector2i(u, f * cube_n + v)
+		var i := idx(c)
+		if kind == "intacte" and revealed[i]:
+			continue
+		if kind == "chiffre" and (not revealed[i] or adj[i] == 0):
+			continue
+		var point := global_transform * q
+		if from.distance_to(point) > max_dist:
+			continue
+		best_t = t
+		best = {"board": self, "cell": c, "dist": from.distance_to(point), "point": point}
+	return best
+
+
+func _cube_local_info(world: Vector3) -> Dictionary:
+	var l := global_transform.affine_inverse() * world
+	var half := cube_n * 0.5
+	var best := {"cell": Vector2i(-1, -1), "y": 99.0}
+	for f in 6:
+		var xf := _face_xf[f]
+		var rel := l - xf.origin * cell
+		var y := rel.dot(xf.basis.y)
+		if y < -1.0 or y > 0.6 or absf(y) >= absf(float(best["y"])):
+			continue
+		var u := int(floor(rel.dot(xf.basis.x) / cell + half))
+		var v := int(floor(rel.dot(xf.basis.z) / cell + half))
+		if u < 0 or v < 0 or u >= cube_n or v >= cube_n:
+			continue
+		best = {"cell": Vector2i(u, f * cube_n + v), "y": y}
+	return best
 
 
 func set_vein_color(c: Color) -> void:
@@ -107,17 +257,20 @@ func in_bounds(c: Vector2i) -> bool:
 
 
 func cell_center(c: Vector2i) -> Vector3:
-	return global_transform * Vector3((c.x + 0.5) * cell - size_x() * 0.5, 0.0, (c.y + 0.5) * cell - size_z() * 0.5)
+	return global_transform * cell_xf(c).origin
 
 
 ## Point du monde au-dessus de la case, a la hauteur h (dans le repere du plateau).
 func cell_point(c: Vector2i, h: float) -> Vector3:
-	return global_transform * Vector3((c.x + 0.5) * cell - size_x() * 0.5, h, (c.y + 0.5) * cell - size_z() * 0.5)
+	var xf := cell_xf(c)
+	return global_transform * (xf.origin + xf.basis.y * h)
 
 
 ## Rayon vers le plateau. kind "intacte" : case pas encore cassee ;
 ## kind "chiffre" : chiffre deja revele. Renvoie {} ou {cell, dist, point}.
 func ray_aim(from: Vector3, dir: Vector3, kind: String, max_dist: float = 14.0) -> Dictionary:
+	if cube_n > 0:
+		return _cube_ray(from, dir, kind, max_dist)
 	var inv := global_transform.affine_inverse()
 	var lf := inv * from
 	var ld := inv.basis * dir
@@ -145,12 +298,16 @@ func ray_aim(from: Vector3, dir: Vector3, kind: String, max_dist: float = 14.0) 
 
 ## Position d'un point (pointe d'outil) par rapport au plateau : {cell, y local}.
 func local_info(world: Vector3) -> Dictionary:
+	if cube_n > 0:
+		return _cube_local_info(world)
 	var l := global_transform.affine_inverse() * world
 	var c := Vector2i(int(floor((l.x + size_x() * 0.5) / cell)), int(floor((l.z + size_z() * 0.5) / cell)))
 	return {"cell": c if in_bounds(c) else Vector2i(-1, -1), "y": l.y}
 
 
 func cell_at(world: Vector3) -> Vector2i:
+	if cube_n > 0:
+		return Vector2i(-1, -1)
 	var l := global_transform.affine_inverse() * world
 	var x := int(floor((l.x + size_x() * 0.5) / cell))
 	var y := int(floor((l.z + size_z() * 0.5) / cell))
@@ -205,6 +362,8 @@ func set_paused(p: bool) -> void:
 
 
 func neighbors(c: Vector2i) -> Array[Vector2i]:
+	if cube_n > 0:
+		return _cube_nb[idx(c)]
 	var out: Array[Vector2i] = []
 	for dy in range(-1, 2):
 		for dx in range(-1, 2):
@@ -262,7 +421,8 @@ func reset(animate: bool = true) -> void:
 	for y in H:
 		for x in W:
 			var c := Vector2i(x, y)
-			var xf := Transform3D(Basis(), to_local(cell_center(c)) + Vector3(0, -tile_h * 0.5, 0))
+			var cx := cell_xf(c)
+			var xf := Transform3D(cx.basis, cx.origin + cx.basis.y * (-tile_h * 0.5))
 			_tile_xf.append(xf)
 			var d := Color(_rng.randf(), 0.0, 0.0, 0.0)
 			_tile_data.append(d)
@@ -315,7 +475,7 @@ func _rise_tiles(t: float) -> void:
 		var local_t := clampf((t * (span * 0.45 + 8.0) - (c.x + c.y) * 0.45) / 8.0, 0.0, 1.0)
 		var e := 1.0 - pow(1.0 - local_t, 3.0)
 		var xf := _tile_xf[i]
-		xf.origin.y -= (1.0 - e) * tile_h
+		xf.origin -= xf.basis.y * ((1.0 - e) * tile_h)
 		_tiles_mm.set_instance_transform(i, xf)
 
 
@@ -351,6 +511,7 @@ func _place_mines(safe: Vector2i) -> void:
 	var budget := 2500 if OS.has_feature("mobile") else 1500
 	last_attempts = 0
 	last_logical = false
+	var table: Array = neighbors_table() if cube_n > 0 else []
 	while true:
 		last_attempts += 1
 		for i in W * H:
@@ -362,7 +523,7 @@ func _place_mines(safe: Vector2i) -> void:
 				continue
 			mine[i] = true
 			placed += 1
-		if Logic.solvable(W, H, mine, idx(safe)):
+		if Logic.solvable(W, H, mine, idx(safe), table):
 			last_logical = true
 			break
 		if Time.get_ticks_msec() - t0 > budget:
@@ -540,7 +701,8 @@ func _spawn_number(c: Vector2i, number: int, animate: bool) -> void:
 	var mm := _num_mm[number]
 	var slot := mm.visible_instance_count
 	mm.visible_instance_count = slot + 1
-	var base := Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), to_local(cell_center(c)) + Vector3(0, -tile_h + 0.01, 0))
+	var cx := cell_xf(c)
+	var base := Transform3D(cx.basis * Basis(Vector3.RIGHT, -PI * 0.5), cx.origin + cx.basis.y * (-tile_h + 0.01))
 	if not animate:
 		mm.set_instance_transform(slot, base)
 		return
@@ -570,11 +732,11 @@ func _add_flag(c: Vector2i, animate: bool) -> void:
 	flagged[i] = true
 	var f := _make_flag_node()
 	_dynamic.add_child(f)
-	f.rotation.y = _rng.randf_range(-0.4, 0.4)
-	f.scale = Vector3.ONE * cell / 1.6
-	var base := to_local(cell_center(c))
+	var cx := cell_xf(c)
+	f.basis = (cx.basis * Basis(Vector3.UP, _rng.randf_range(-0.4, 0.4))).scaled(Vector3.ONE * cell / 1.6)
+	var base := cx.origin
 	if animate:
-		f.position = base + Vector3(0, 1.2 * cell / 1.6, 0)
+		f.position = base + cx.basis.y * (1.2 * cell / 1.6)
 		var tw := f.create_tween()
 		tw.tween_property(f, "position", base, 0.25).set_ease(Tween.EASE_IN)
 	else:
@@ -804,6 +966,8 @@ func import_state(d: Dictionary) -> bool:
 
 ## Construit le socle : sol sous les cases, chemin de ronde, cadre en bronze.
 func _build_static() -> void:
+	if cube_n > 0:
+		return
 	var ground := MeshInstance3D.new()
 	var gm := BoxMesh.new()
 	gm.size = Vector3(size_x(), 0.3, size_z())
