@@ -5,6 +5,14 @@ au-dessus d'une mer de nuages. Casse les cases à la pioche ou au
 marteau-piqueur, plante des drapeaux sur les mines. Une mine qui saute fait
 exploser toutes les autres en chaîne.
 
+## Grilles 100 % logiques
+
+Toutes les grilles, au sol comme sur les murs du labyrinthe, peuvent être
+finies sans jamais deviner : après le premier coup, le jeu tire des grilles
+jusqu'à en trouver une qu'un raisonnement pas à pas permet de résoudre
+entièrement. Si une mine saute, c'est qu'une déduction était fausse, pas
+la faute du hasard.
+
 ## Menu
 
 Le menu s'ouvre au lancement et avec le bouton Menu (manette gauche) ou

@@ -335,19 +335,38 @@ func set_tile_highlight(i: int, v: float) -> void:
 	_tiles_mm.set_instance_custom_data(i, _tile_data[i])
 
 
+## Place les mines apres le premier coup. On tire des grilles jusqu'a en
+## trouver une qu'on peut finir sans jamais deviner (voir Logic).
+var last_attempts := 0
+var last_logical := false
+
+
 func _place_mines(safe: Vector2i) -> void:
 	var forbidden := {idx(safe): true}
 	for n in neighbors(safe):
 		forbidden[idx(n)] = true
-	var placed := 0
 	var free_cells := W * H - forbidden.size()
 	var target := mini(MINES, free_cells)
-	while placed < target:
-		var i := _rng.randi_range(0, W * H - 1)
-		if mine[i] or forbidden.has(i):
-			continue
-		mine[i] = true
-		placed += 1
+	var t0 := Time.get_ticks_msec()
+	var budget := 2500 if OS.has_feature("mobile") else 1500
+	last_attempts = 0
+	last_logical = false
+	while true:
+		last_attempts += 1
+		for i in W * H:
+			mine[i] = false
+		var placed := 0
+		while placed < target:
+			var i := _rng.randi_range(0, W * H - 1)
+			if mine[i] or forbidden.has(i):
+				continue
+			mine[i] = true
+			placed += 1
+		if Logic.solvable(W, H, mine, idx(safe)):
+			last_logical = true
+			break
+		if Time.get_ticks_msec() - t0 > budget:
+			break
 	_compute_adj()
 
 
