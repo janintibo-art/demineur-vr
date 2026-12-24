@@ -6,6 +6,8 @@ extends Node3D
 signal gate_opened(opened: int, total: int)
 signal gate_exploded
 signal finished
+signal bonus_taken(kind: String)
+signal bonus_used(kind: String)
 
 const PITCH := 7.0          ## distance entre deux centres de salles
 const WALL_T := 0.6         ## epaisseur des murs
@@ -16,8 +18,8 @@ const GATE_TILE := 0.3
 const SIZES := [
 	{"nom": "Facile", "n": 5, "portes": 3, "mines": 4},
 	{"nom": "Moyen", "n": 7, "portes": 5, "mines": 5},
-	{"nom": "Difficile", "n": 9, "portes": 7, "mines": 6},
-	{"nom": "Expert", "n": 11, "portes": 9, "mines": 7},
+	{"nom": "Difficile", "n": 9, "portes": 7, "mines": 6, "leurres": 2},
+	{"nom": "Expert", "n": 11, "portes": 9, "mines": 7, "leurres": 4},
 	## Geant : beaucoup plus grand, murs de 4 rangees plus minés,
 	## faux murs dans les culs-de-sac et penalite plus lourde.
 	{"nom": "Geant", "n": 17, "portes": 14, "mines": 8, "rangs": 4, "leurres": 8, "penalite": 45.0},
@@ -27,6 +29,17 @@ var wall_h := 3.4            ## hauteur des murs
 var gate_rows := 3
 var penalty_per_mine := 30.0
 var _decoys := 0
+
+## Bonus caches derriere les faux murs
+const BONUS_KINDS := ["detecteur", "bouclier", "dynamite"]
+const BONUS_NAMES := {"detecteur": "Detecteur", "bouclier": "Bouclier", "dynamite": "Dynamite"}
+const BONUS_COLORS := {"detecteur": Color(0.3, 1.6, 2.0), "bouclier": Color(2.0, 1.6, 0.4), "dynamite": Color(2.0, 0.35, 0.25)}
+var inventory := {"detecteur": 0, "bouclier": 0, "dynamite": 0}
+var bonuses: Array[Dictionary] = []   ## {kind, pos, node, taken}
+var _started := {}                    ## Board -> true une fois le mur commence
+
+## Graine du labyrinthe (la meme graine redonne le meme labyrinthe)
+var seed_value := 0
 
 var n := 7
 var gates: Array[Board] = []
@@ -80,7 +93,10 @@ func elapsed() -> float:
 
 
 func _ready() -> void:
-	_rng.randomize()
+	if seed_value == 0:
+		_rng.randomize()
+		seed_value = _rng.randi_range(1, 2000000000)
+	_rng.seed = seed_value
 	start_ms = Time.get_ticks_msec()
 	# Labyrinthe parfait par exploration en profondeur
 	var visited := {}
@@ -156,11 +172,37 @@ func _ready() -> void:
 		if ca == start or cb == start:
 			continue
 		# La porte regarde la salle la plus proche du depart
+		var near := ca
+		var far_side := cb
 		if dist[cb] < dist[ca]:
-			gate_edges[key] = [cb, ca]
-		else:
-			gate_edges[key] = [ca, cb]
+			near = cb
+			far_side = ca
+		gate_edges[key] = [near, far_side]
 		decoy_count += 1
+		# Bonus dans la salle la plus profonde du cul-de-sac
+		var deepest := far_side
+		var seen := {near: true, far_side: true}
+		var bq: Array[Vector2i] = [far_side]
+		while not bq.is_empty():
+			var bc: Vector2i = bq.pop_front()
+			if dist[bc] > dist[deepest]:
+				deepest = bc
+			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var nx: Vector2i = bc + d
+				if not seen.has(nx) and open_e.has(_key(bc, nx)):
+					seen[nx] = true
+					bq.append(nx)
+		# Une seule recompense par salle
+		var room := deepest
+		for b in bonuses:
+			if b["room"] == room:
+				room = far_side
+		var free := true
+		for b in bonuses:
+			if b["room"] == room:
+				free = false
+		if free:
+			bonuses.append({"kind": BONUS_KINDS[bonuses.size() % BONUS_KINDS.size()], "room": room, "pos": room_center(room.x, room.y), "taken": false})
 	total_gates = count + decoy_count
 
 	_build_floor()
@@ -169,6 +211,8 @@ func _ready() -> void:
 		var pair: Array = gate_edges[key]
 		_build_gate(pair[0], pair[1])
 	_build_exit()
+	for b in bonuses:
+		_build_bonus(b)
 
 
 func _key(a: Vector2i, b: Vector2i) -> String:
@@ -286,6 +330,7 @@ func _build_gate(a: Vector2i, b: Vector2i) -> void:
 		_gate_rects[g] = Rect2(mid.x - half_w, mid.z - 0.6, PITCH, 1.2)
 	g.game_won.connect(_on_gate_won.bind(g))
 	g.game_lost.connect(_on_gate_lost.bind(g))
+	g.changed.connect(_on_gate_changed.bind(g))
 
 
 func _on_gate_won(g: Board) -> void:
@@ -300,12 +345,196 @@ func _on_gate_won(g: Board) -> void:
 
 
 func _on_gate_lost(_pos: Vector3, g: Board) -> void:
-	penalty_s += penalty_per_mine
-	gate_exploded.emit()
+	if int(inventory["bouclier"]) > 0:
+		inventory["bouclier"] = int(inventory["bouclier"]) - 1
+		bonus_used.emit("bouclier")
+	else:
+		penalty_s += penalty_per_mine
+		gate_exploded.emit()
 	var t := get_tree().create_timer(3.5)
 	t.timeout.connect(func() -> void:
 		if is_instance_valid(g) and not done:
+			_started.erase(g)
 			g.reset())
+
+
+## Un mur vient d'etre commence : on y utilise un bonus s'il y en a un.
+func _on_gate_changed(g: Board) -> void:
+	if g.state == Board.State.PLAYING and not _started.has(g):
+		_started[g] = true
+		_use_bonus_on.call_deferred(g)
+
+
+func _use_bonus_on(g: Board) -> void:
+	if not is_instance_valid(g) or not g.is_playing():
+		return
+	if int(inventory["dynamite"]) > 0:
+		inventory["dynamite"] = int(inventory["dynamite"]) - 1
+		Sfx.play("petite_explosion", g.global_position, 2.0)
+		Fx.sparks(self, g.global_position, 40)
+		bonus_used.emit("dynamite")
+		g.solve()
+	elif int(inventory["detecteur"]) > 0:
+		inventory["detecteur"] = int(inventory["detecteur"]) - 1
+		var marked := 0
+		for i in g.mine.size():
+			if marked >= 3:
+				break
+			if g.mine[i] and not g.flagged[i] and not g.revealed[i]:
+				g.toggle_flag(g.coord(i))
+				marked += 1
+		bonus_used.emit("detecteur")
+
+
+func _build_bonus(b: Dictionary) -> void:
+	var kind: String = b["kind"]
+	var col: Color = BONUS_COLORS[kind]
+	var root := Node3D.new()
+	root.position = b["pos"] + Vector3(0, 1.2, 0)
+	add_child(root)
+	b["node"] = root
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col.clamp() * 0.6
+	mat.emission_enabled = true
+	mat.emission = col.clamp()
+	mat.emission_energy_multiplier = 2.5
+	mat.metallic = 0.4
+	mat.roughness = 0.3
+	var mi := MeshInstance3D.new()
+	if kind == "detecteur":
+		var sm := SphereMesh.new()
+		sm.radius = 0.28
+		sm.height = 0.56
+		mi.mesh = sm
+	elif kind == "bouclier":
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.34
+		cm.bottom_radius = 0.34
+		cm.height = 0.09
+		mi.mesh = cm
+		mi.rotation_degrees = Vector3(90, 0, 0)
+	else:
+		var dm := CylinderMesh.new()
+		dm.top_radius = 0.09
+		dm.bottom_radius = 0.09
+		dm.height = 0.6
+		mi.mesh = dm
+		for k in 2:
+			var extra := MeshInstance3D.new()
+			extra.mesh = dm
+			extra.material_override = mat
+			extra.position = Vector3(0.2 * (k * 2 - 1), 0, 0)
+			mi.add_child(extra)
+	mi.material_override = mat
+	root.add_child(mi)
+	var spin := root.create_tween().set_loops()
+	spin.tween_property(root, "rotation_degrees:y", 360.0, 3.0).from(0.0)
+	var bob := mi.create_tween().set_loops()
+	bob.tween_property(mi, "position:y", 0.15, 1.0).set_trans(Tween.TRANS_SINE)
+	bob.tween_property(mi, "position:y", -0.15, 1.0).set_trans(Tween.TRANS_SINE)
+	var label := Label3D.new()
+	label.text = BONUS_NAMES[kind]
+	label.font_size = 64
+	label.pixel_size = 0.005
+	label.outline_size = 12
+	label.modulate = col.clamp().lerp(Color.WHITE, 0.4)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.shaded = false
+	label.position = Vector3(0, 0.7, 0)
+	root.add_child(label)
+	var pm := ParticleProcessMaterial.new()
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	pm.emission_sphere_radius = 0.5
+	pm.direction = Vector3(0, 1, 0)
+	pm.spread = 30.0
+	pm.initial_velocity_min = 0.2
+	pm.initial_velocity_max = 0.5
+	pm.gravity = Vector3.ZERO
+	pm.scale_min = 0.04
+	pm.scale_max = 0.08
+	var c0 := col
+	c0.a = 0.0
+	var c1 := col
+	c1.a = 1.0
+	pm.color_ramp = Fx.ramp([c0, c1, c0], [0.0, 0.3, 1.0])
+	Fx.particles(root, root.global_position, 24, 2.0, pm, Fx.quad(1.0, Fx.billboard_material(true, true)), false)
+
+
+func _take_bonus(b: Dictionary, silent: bool = false) -> void:
+	b["taken"] = true
+	var node: Node3D = b.get("node")
+	if is_instance_valid(node):
+		node.queue_free()
+	if silent:
+		return
+	var kind: String = b["kind"]
+	inventory[kind] = int(inventory[kind]) + 1
+	Sfx.play("drapeau", b["pos"], 3.0, 1.5)
+	Fx.sparks(self, b["pos"] + Vector3(0, 1.2, 0), 30)
+	bonus_taken.emit(kind)
+
+
+## Texte court de l'inventaire, vide s'il n'y a rien.
+func inventory_text() -> String:
+	var parts: Array[String] = []
+	for k in BONUS_KINDS:
+		if int(inventory[k]) > 0:
+			parts.append("%s x%d" % [BONUS_NAMES[k], int(inventory[k])])
+	return "  ".join(parts)
+
+
+# ---------------------------------------------------------------- Sauvegarde
+
+func export_state(player_pos: Vector3) -> Dictionary:
+	var open_idx: Array[int] = []
+	var states := {}
+	for i in gates.size():
+		var g := gates[i]
+		if not _gate_rects.has(g):
+			open_idx.append(i)
+		elif g.state == Board.State.PLAYING:
+			states[str(i)] = g.export_state()
+	var taken: Array[int] = []
+	for i in bonuses.size():
+		if bonuses[i]["taken"]:
+			taken.append(i)
+	return {
+		"graine": seed_value,
+		"temps": elapsed(),
+		"ouverts": open_idx,
+		"murs": states,
+		"bonus_pris": taken,
+		"inventaire": inventory.duplicate(),
+		"x": player_pos.x, "z": player_pos.z,
+	}
+
+
+## A appeler apres add_child (le labyrinthe est deja regenere avec la graine).
+func import_state(d: Dictionary) -> void:
+	penalty_s = 0.0
+	start_ms = Time.get_ticks_msec() - int(float(d.get("temps", 0.0)) * 1000.0)
+	for v in d.get("ouverts", []):
+		var i := int(v)
+		if i >= 0 and i < gates.size() and _gate_rects.has(gates[i]):
+			_gate_rects.erase(gates[i])
+			gates[i].visible = false
+			opened += 1
+	var states: Dictionary = d.get("murs", {})
+	for key in states:
+		var i := int(key)
+		if i >= 0 and i < gates.size():
+			_started[gates[i]] = true
+			gates[i].import_state(states[key])
+	for v in d.get("bonus_pris", []):
+		var i := int(v)
+		if i >= 0 and i < bonuses.size():
+			_take_bonus(bonuses[i], true)
+	var inv: Dictionary = d.get("inventaire", {})
+	for k in BONUS_KINDS:
+		inventory[k] = int(inv.get(k, 0))
+	var p := Vector3(float(d.get("x", start_pos.x)), 0.0, float(d.get("z", start_pos.z)))
+	if not is_blocked(p, 0.3):
+		start_pos = p
 
 
 func _build_exit() -> void:
@@ -432,6 +661,9 @@ func line_blocked(a: Vector3, b: Vector3) -> bool:
 func check_exit(head: Vector3) -> void:
 	if done:
 		return
+	for b in bonuses:
+		if not b["taken"] and Vector2(head.x - b["pos"].x, head.z - b["pos"].z).length() < 1.3:
+			_take_bonus(b)
 	if Vector2(head.x - exit_pos.x, head.z - exit_pos.z).length() < 1.6:
 		done = true
 		end_ms = Time.get_ticks_msec()

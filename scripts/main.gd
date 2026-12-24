@@ -138,26 +138,73 @@ func _new_game() -> void:
 	_refresh()
 
 
-func _new_maze() -> void:
+func _new_maze(resume: Dictionary = {}) -> void:
 	board.visible = false
 	board.set_paused(true)
 	_panel_root.visible = false
 	help.visible = false
+	if resume.is_empty():
+		SaveData.delete_maze()
 	maze = Maze.new()
 	maze.setup(int(settings["difficulte"]), int(settings["decor"]))
+	maze.seed_value = int(resume.get("graine", 0))
 	add_child(maze)
+	if not resume.is_empty():
+		maze.import_state(resume)
 	player.maze = maze
 	maze.gate_opened.connect(func(o: int, t: int) -> void:
-		_flash("Porte ouverte ! %d / %d" % [o, t], 3.0))
+		_flash("Porte ouverte ! %d / %d" % [o, t], 3.0)
+		_save_game())
 	maze.gate_exploded.connect(func() -> void:
-		_flash("BOUM ! +30 secondes\nLe mur se reconstruit...", 3.5))
+		_flash("BOUM ! +%d secondes\nLe mur se reconstruit..." % int(maze.penalty_per_mine), 3.5))
+	maze.bonus_taken.connect(_on_bonus_taken)
+	maze.bonus_used.connect(_on_bonus_used)
 	maze.finished.connect(_on_maze_finished)
 	_theme = -1
 	_set_theme(int(settings["decor"]))
 	player.reset_highlight()
 	player.place_start()
 	_close_menu()
-	_flash("Trouve la SORTIE !\nCasse les murs-demineurs pour passer.", 5.0)
+	if resume.is_empty():
+		_flash("Trouve la SORTIE !\nCasse les murs-demineurs pour passer.", 5.0)
+	else:
+		_flash("Labyrinthe repris !\nMurs ouverts : %d / %d" % [maze.opened, maze.total_gates], 4.0)
+
+
+func _resume_maze() -> void:
+	var d := SaveData.load_maze()
+	if d.is_empty():
+		return
+	settings["mode"] = "labyrinthe"
+	settings["difficulte"] = int(d.get("difficulte", 1))
+	settings["decor"] = int(d.get("decor", 0))
+	SaveData.save_settings(settings)
+	_message = ""
+	_fireworks_left = 0
+	if maze:
+		maze.queue_free()
+		maze = null
+		player.maze = null
+	_new_maze(d)
+
+
+func _on_bonus_taken(kind: String) -> void:
+	var txt := {
+		"detecteur": "Bonus : DETECTEUR !\nSur le prochain mur, 3 mines\nseront marquees d'un drapeau.",
+		"bouclier": "Bonus : BOUCLIER !\nLa prochaine mine qui saute\nne coute pas de temps.",
+		"dynamite": "Bonus : DYNAMITE !\nLe prochain mur que tu frappes\ns'ouvre tout seul.",
+	}
+	_flash(txt.get(kind, "Bonus !"), 5.0)
+	_save_game()
+
+
+func _on_bonus_used(kind: String) -> void:
+	var txt := {
+		"detecteur": "Detecteur : 3 mines reperees !",
+		"bouclier": "Le bouclier t'a protege !\nPas de penalite.",
+		"dynamite": "BOUM ! La dynamite\nouvre le mur !",
+	}
+	_flash(txt.get(kind, ""), 4.0)
 
 
 var _flash_text := ""
@@ -171,6 +218,7 @@ func _flash(text: String, sec: float) -> void:
 
 
 func _on_maze_finished() -> void:
+	SaveData.delete_maze()
 	var t := maze.elapsed()
 	var rank := SaveData.add_result("laby_%d" % int(settings["difficulte"]), true, t)
 	var rec := ""
@@ -202,7 +250,14 @@ func _resume_saved() -> void:
 
 
 func _save_game() -> void:
-	if board == null or maze != null or board.state != Board.State.PLAYING:
+	if maze != null:
+		if not maze.done and _capture_dir == "":
+			var d := maze.export_state(player.head_position())
+			d["difficulte"] = settings["difficulte"]
+			d["decor"] = settings["decor"]
+			SaveData.save_maze(d)
+		return
+	if board == null or board.state != Board.State.PLAYING:
 		return
 	SaveData.save_game({
 		"difficulte": settings["difficulte"],
@@ -322,6 +377,8 @@ func _build_menu() -> void:
 		menu.add_button("close", "Continuer la partie", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
 	elif SaveData.has_game() and not lab:
 		menu.add_button("resume", "Reprendre la sauvegarde", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
+	elif SaveData.has_maze() and lab:
+		menu.add_button("resume_maze", "Reprendre le labyrinthe", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
 	else:
 		menu.add_button("close", "Fermer le menu", Vector2(0.48, -0.06), Vector2(0.9, 0.17), "normal", 34)
 	menu.add_label("Options", Vector2(0, -0.22), 40, Color(0.8, 0.8, 0.9))
@@ -362,6 +419,8 @@ func _on_menu(id: String) -> void:
 		_new_game()
 	elif id == "resume":
 		_resume_saved()
+	elif id == "resume_maze":
+		_resume_maze()
 	elif id == "close":
 		_close_menu()
 	elif id.begins_with("opt_"):
@@ -474,6 +533,10 @@ func _refresh() -> void:
 		player.game_over = maze.done
 		stats = "Murs ouverts : %d / %d     Temps : %s" % [maze.opened, maze.total_gates, SaveData.format_time(maze.elapsed())]
 		player.status_text = "Murs : %d / %d\n%s" % [maze.opened, maze.total_gates, SaveData.format_time(maze.elapsed())]
+		var inv := maze.inventory_text()
+		if inv != "":
+			stats += "\nBonus : " + inv
+			player.status_text += "\n" + inv
 		if _flash_left > 0.0:
 			player.status_text = _flash_text
 			stats += "\n" + _flash_text
@@ -650,5 +713,56 @@ func _maze_part() -> void:
 	player.set_view(Vector3(hg.x * 0.9, hg.x * 0.75, hg.y * 1.25), Vector3(0, -4, 0))
 	await _wait(0.8)
 	await _shot("17_geant_vue")
+
+	# Bonus caches
+	print("Test bonus : ", maze.bonuses.size(), " bonus, sortes=", maze.bonuses.map(func(b): return b["kind"]))
+	var b0: Dictionary = maze.bonuses[2]
+	player.set_view(b0["pos"] + Vector3(0, 1.6, 2.4), b0["pos"] + Vector3(0, 1.1, 0))
+	await _wait(0.8)
+	await _shot("18_bonus_dynamite")
+	for b in maze.bonuses:
+		player.set_view(b["pos"] + Vector3(0, 1.6, 0), b["pos"] + Vector3(0, 1.6, -2))
+		await _wait(0.3)
+	print("Test inventaire : ", maze.inventory)
+	await _shot("19_bonus_inventaire")
+	var fresh := maze.active_gates().filter(func(x: Board) -> bool: return x.state == Board.State.READY)
+	var ga: Board = fresh[0]
+	ga.hit(Vector2i(0, 0), 2)
+	await _wait(3.0)
+	print("Test dynamite : ouverts=", maze.opened, " etat=", ga.state, " inventaire=", maze.inventory)
+	(fresh[1] as Board).hit(Vector2i(0, 0), 2)
+	await _wait(3.0)
+	var gc: Board = fresh[2]
+	var fc := gc.global_position + gc.global_transform.basis.y.normalized() * 4.0
+	player.set_view(Vector3(fc.x, 1.7, fc.z), gc.global_position)
+	gc.hit(Vector2i(4, 1), 2)
+	await _wait(1.0)
+	print("Test detecteur : drapeaux=", gc.flagged.count(true), " inventaire=", maze.inventory)
+	await _shot("20_detecteur")
+	var pen := maze.penalty_s
+	for i in gc.mine.size():
+		if gc.mine[i] and not gc.flagged[i]:
+			gc.hit(gc.coord(i), 2)
+			break
+	await _wait(0.6)
+	print("Test bouclier : penalite avant=", pen, " apres=", maze.penalty_s, " inventaire=", maze.inventory)
+	await _wait(4.0)
+
+	# Sauvegarde et reprise
+	var sd := maze.export_state(player.head_position())
+	sd["difficulte"] = settings["difficulte"]
+	sd["decor"] = settings["decor"]
+	SaveData.save_maze(sd)
+	var before := [maze.seed_value, maze.opened, maze.inventory.duplicate(), int(maze.elapsed()), maze.exit_pos]
+	settings["mode"] = "classique"
+	_new_game()
+	await _wait(1.0)
+	_resume_maze()
+	await _wait(1.5)
+	var after := [maze.seed_value, maze.opened, maze.inventory.duplicate(), int(maze.elapsed()), maze.exit_pos]
+	print("Test reprise : avant=", before, " apres=", after, " bonus restants=", maze.bonuses.filter(func(b): return not b["taken"]).size())
+	await _shot("21_labyrinthe_repris")
+	SaveData.delete_maze()
+	settings["mode"] = "classique"
 	settings["mode"] = "classique"
 	get_tree().quit()

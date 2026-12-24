@@ -383,6 +383,18 @@ func hit(c: Vector2i, damage: int) -> bool:
 	return true
 
 
+## Casse d'un coup toutes les cases sans mine (bonus dynamite).
+func solve() -> void:
+	if not is_playing():
+		return
+	for i in W * H:
+		if not is_playing():
+			break
+		if not mine[i] and not revealed[i]:
+			hp[i] = 0
+			_break(coord(i))
+
+
 ## Coup sur un chiffre deja revele : si autant de drapeaux que le chiffre
 ## l'entourent, toutes les autres cases voisines cassent d'un coup.
 ## Renvoie true si quelque chose a casse.

@@ -60,6 +60,26 @@ static func delete_game() -> void:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(GAME))
 
 
+const MAZE := "user://labyrinthe.json"
+
+
+static func has_maze() -> bool:
+	return FileAccess.file_exists(MAZE)
+
+
+static func load_maze() -> Dictionary:
+	return _read(MAZE)
+
+
+static func save_maze(d: Dictionary) -> void:
+	_write(MAZE, d)
+
+
+static func delete_maze() -> void:
+	if FileAccess.file_exists(MAZE):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(MAZE))
+
+
 static func load_scores() -> Dictionary:
 	return _read(SCORES)
 

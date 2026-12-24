@@ -23,8 +23,17 @@ laisser passer. Si une mine saute : +30 secondes et le mur se reconstruit.
 Plus la difficulté est haute, plus le labyrinthe est grand (5×5 à 11×11 salles)
 et plus il y a de murs. Le niveau Géant (17×17 salles) a 22 murs de 4 rangées,
 dont 8 faux murs qui bouchent des culs-de-sac, et chaque mine coûte
-45 secondes. Les meilleurs temps sont rangés à part. Un labyrinthe
-n'est pas sauvegardé en cours de route.
+45 secondes. Les meilleurs temps sont rangés à part.
+
+Bonus : derrière les faux murs (Difficile, Expert et Géant), au fond du
+cul-de-sac, un bonus t'attend. Marche dessus pour le ramasser.
+- Détecteur : sur le prochain mur que tu commences, 3 mines sont marquées d'un drapeau.
+- Bouclier : la prochaine mine qui saute ne coûte pas de temps.
+- Dynamite : le prochain mur que tu frappes s'ouvre tout seul.
+La dynamite passe avant le détecteur s'il te reste les deux.
+
+Le labyrinthe en cours est sauvegardé (murs ouverts, bonus, temps, position) :
+« Reprendre le labyrinthe » dans le menu. Un mur à moitié cassé est gardé aussi.
 
 ## Commandes VR (Quest ou casque PC)
 
