@@ -330,3 +330,43 @@ static func firework(parent: Node, pos: Vector3, color: Color) -> void:
 	var lt := light.create_tween()
 	lt.tween_property(light, "light_energy", 0.0, 1.5)
 	lt.tween_callback(light.queue_free)
+
+
+## Pluie de confettis multicolores (victoire, mur ouvert).
+static func confetti(parent: Node, pos: Vector3, amount: int = 220, radius: float = 3.0) -> void:
+	var pm := ParticleProcessMaterial.new()
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	pm.emission_sphere_radius = radius
+	pm.direction = Vector3(0, 1, 0)
+	pm.spread = 60.0
+	pm.initial_velocity_min = 3.0
+	pm.initial_velocity_max = 7.0
+	pm.gravity = Vector3(0, -3.0, 0)
+	pm.damping_min = 1.0
+	pm.damping_max = 2.0
+	pm.angular_velocity_min = -540.0
+	pm.angular_velocity_max = 540.0
+	pm.angle_min = 0.0
+	pm.angle_max = 360.0
+	pm.turbulence_enabled = true
+	pm.turbulence_noise_strength = 1.5
+	pm.scale_min = 0.06
+	pm.scale_max = 0.11
+	var g := Gradient.new()
+	g.offsets = PackedFloat32Array([0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
+	g.colors = PackedColorArray([Color(1.6, 0.3, 0.3), Color(1.6, 1.2, 0.2), Color(0.3, 1.5, 0.4), Color(0.3, 0.8, 1.8), Color(1.4, 0.4, 1.6), Color(1.6, 1.6, 1.6)])
+	var gt := GradientTexture1D.new()
+	gt.gradient = g
+	pm.color_initial_ramp = gt
+	pm.color_ramp = ramp([Color(1, 1, 1, 1), Color(1, 1, 1, 1), Color(1, 1, 1, 0)], [0.0, 0.8, 1.0])
+	var m := StandardMaterial3D.new()
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	m.billboard_keep_scale = true
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.vertex_color_use_as_albedo = true
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var q := QuadMesh.new()
+	q.size = Vector2(1.0, 0.6)
+	q.material = m
+	particles(parent, pos, amount, 4.0, pm, q)

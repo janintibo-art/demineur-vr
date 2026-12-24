@@ -13,6 +13,16 @@ Expert 20×20), le décor (Crépuscule, Volcan, Banquise, Nuit), la musique,
 et on reprend la partie sauvegardée. La partie en cours est sauvegardée
 automatiquement ; les meilleurs temps sont affichés à droite du menu.
 
+## Ambiance
+
+La météo change toute seule : des périodes calmes, puis la tempête monte et
+retombe. Crépuscule : pluie. Volcan : pluie de cendres et braises. Banquise :
+blizzard qui bouche l'horizon. Nuit : orage avec éclairs et tonnerre.
+Autour de l'île vivent des créatures : vols d'oiseaux au crépuscule,
+chauves-souris de feu sur le volcan, baleines du ciel sur la banquise et
+méduses lumineuses la nuit. Une victoire se fête avec un titre géant, des
+confettis, des feux d'artifice et un bouquet final.
+
 ## Mode Labyrinthe
 
 Choisis « Mode Labyrinthe » dans le menu. Tu pars d'un coin d'un labyrinthe

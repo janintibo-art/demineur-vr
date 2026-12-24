@@ -154,6 +154,7 @@ func _new_maze(resume: Dictionary = {}) -> void:
 	player.maze = maze
 	maze.gate_opened.connect(func(o: int, t: int) -> void:
 		_flash("Porte ouverte ! %d / %d" % [o, t], 3.0)
+		Fx.confetti(self, player.head_position() + player.forward_flat() * 2.5 + Vector3(0, 1.5, 0), 120, 1.5)
 		_save_game())
 	maze.gate_exploded.connect(func() -> void:
 		_flash("BOUM ! +%d secondes\nLe mur se reconstruit..." % int(maze.penalty_per_mine), 3.5))
@@ -226,8 +227,7 @@ func _on_maze_finished() -> void:
 		rec = "\nNOUVEAU RECORD !"
 	_flash("SORTIE ATTEINTE !\nTemps : %s%s" % [SaveData.format_time(t), rec], 8.0)
 	Sfx.play("victoire", player.head_position(), 4.0)
-	_fireworks_left = 14
-	_launch_firework()
+	_victory_show("SORTIE !", rank == 1)
 	_menu_later(8.0)
 
 
@@ -292,8 +292,7 @@ func _on_won() -> void:
 	elif rank > 0:
 		rec = "\n%de meilleur temps" % rank
 	_message = "BRAVO !\nPlateau nettoye en %s%s" % [SaveData.format_time(t), rec]
-	_fireworks_left = 14
-	_launch_firework()
+	_victory_show("VICTOIRE !", rank == 1)
 	_menu_later(7.0)
 
 
@@ -304,6 +303,46 @@ func _menu_later(sec: float) -> void:
 	_menu_after_end.timeout.connect(func() -> void:
 		if (board.is_over() or (maze != null and maze.done)) and not menu.visible:
 			_open_menu())
+
+
+## Grand spectacle de victoire : titre geant, confettis, feux d'artifice et bouquet final.
+func _victory_show(title: String, record: bool) -> void:
+	var head := player.head_position()
+	var fwd := player.forward_flat()
+	var label := Label3D.new()
+	label.text = title + ("\nRECORD !" if record else "")
+	label.font_size = 160
+	label.pixel_size = 0.01
+	label.outline_size = 28
+	label.outline_modulate = Color(0.35, 0.12, 0.0)
+	label.modulate = Color(1.0, 0.78, 0.15)
+	label.shaded = false
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	add_child(label)
+	label.global_position = head + fwd * 6.0 + Vector3(0, 1.2, 0)
+	label.scale = Vector3.ONE * 0.01
+	var tw := label.create_tween()
+	tw.tween_property(label, "scale", Vector3.ONE * 1.25, 0.45).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_property(label, "scale", Vector3.ONE, 0.25)
+	tw.tween_property(label, "global_position:y", label.global_position.y + 1.0, 5.0).set_trans(Tween.TRANS_SINE)
+	tw.parallel().tween_property(label, "modulate", Color(1.0, 0.45, 0.85), 2.5)
+	tw.tween_property(label, "modulate:a", 0.0, 1.0)
+	tw.tween_callback(label.queue_free)
+	# Confettis autour du joueur, en trois vagues
+	for k in 3:
+		var t := get_tree().create_timer(0.1 + k * 0.9)
+		t.timeout.connect(func() -> void:
+			Fx.confetti(self, player.head_position() + Vector3(0, 3.0, 0) + player.forward_flat() * 2.0, 260, 3.5))
+	_fireworks_left = 30 if record else 22
+	_launch_firework()
+	# Bouquet final : plusieurs fusees en meme temps
+	get_tree().create_timer(9.0).timeout.connect(func() -> void:
+		for k in 7:
+			var colors := [Color(1, 0.3, 0.3), Color(0.3, 1, 0.5), Color(0.4, 0.6, 1), Color(1, 0.85, 0.3), Color(1, 0.4, 1)]
+			var p := player.head_position() + player.forward_flat() * 14.0 + Vector3(_rng.randf_range(-14, 14), _rng.randf_range(10, 18), _rng.randf_range(-6, 6))
+			Fx.firework(self, p, colors[k % colors.size()])
+			Sfx.play("feu_artifice", p, 6.0, _rng.randf_range(0.7, 1.0)))
 
 
 func _launch_firework() -> void:
@@ -764,5 +803,55 @@ func _maze_part() -> void:
 	await _shot("21_labyrinthe_repris")
 	SaveData.delete_maze()
 	settings["mode"] = "classique"
+
+	await _ambiance_part()
+
+
+func _ambiance_part() -> void:
+	# Meteo et creatures dans chaque decor
+	settings["mode"] = "classique"
+	var names := ["22_pluie_oiseaux", "23_cendres_chauves_souris", "24_blizzard_baleines", "25_orage_meduses"]
+	for i in names.size():
+		settings["decor"] = i
+		settings["difficulte"] = 0
+		_new_game()
+		await _wait(1.0)
+		var w := decor.weather
+		w.intensity = 1.0
+		w._target = 1.0
+		w._stormy = true
+		w._phase_left = 999.0
+		w._apply()
+		await _wait(4.0)
+		var cr: Dictionary = decor.creatures._list[0]
+		var cp: Vector3 = (cr["node"] as Node3D).global_position
+		var edge := Vector3(cp.x, 0, cp.z).normalized() * (board.size_x() * 0.5 + 1.0)
+		player.set_view(edge + Vector3(0, 1.7, 0), cp)
+		await _wait(0.5)
+		cp = (cr["node"] as Node3D).global_position
+		player.set_view(edge + Vector3(0, 1.7, 0), cp)
+		if w.kind == "orage":
+			w.lightning()
+			await RenderingServer.frame_post_draw
+		else:
+			await _wait(0.3)
+		print("Test meteo ", w.kind, " : intensite=", w.intensity, " creatures=", decor.creatures._list.size())
+		await _shot(names[i])
+
+	# Victoire spectaculaire
+	settings["decor"] = 0
+	_new_game()
+	await _wait(1.0)
+	board.hit(Vector2i(4, 4), 2)
+	await _wait(1.0)
+	player.set_view(Vector3(0, 1.7, board.size_z() * 0.5 + 1.2), Vector3(0, 3.0, -6.0))
+	for i in board.mine.size():
+		if not board.mine[i] and not board.revealed[i] and board.is_playing():
+			board.hit(board.coord(i), 2)
+	await _wait(1.2)
+	print("Test victoire : etat=", board.state)
+	await _shot("26_victoire")
+	await _wait(8.3)
+	await _shot("27_bouquet_final")
 	settings["mode"] = "classique"
 	get_tree().quit()

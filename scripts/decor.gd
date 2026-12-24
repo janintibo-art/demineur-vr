@@ -10,11 +10,17 @@ var _flames: Array[OmniLight3D] = []
 var _t := 0.0
 var board_half := Vector2(9.6, 9.6)
 var th: Dictionary = {}
+var theme_index := 0
+var environment: Environment
+var sun_light: DirectionalLight3D
+var weather: Weather
+var creatures: Creatures
 
 
 ## theme_index : decor (voir Themes.LIST). half : demi-taille du plateau en metres.
-func setup(theme_index: int, half: Vector2) -> void:
-	th = Themes.theme(theme_index)
+func setup(p_theme: int, half: Vector2) -> void:
+	th = Themes.theme(p_theme)
+	theme_index = p_theme
 	board_half = half
 
 
@@ -42,6 +48,12 @@ func _ready() -> void:
 	_build_floating_islands()
 	_build_braziers()
 	_build_embers()
+	weather = Weather.new()
+	weather.setup(theme_index, environment, sun_light)
+	add_child(weather)
+	creatures = Creatures.new()
+	creatures.setup(theme_index, board_half)
+	add_child(creatures)
 
 
 func _process(delta: float) -> void:
@@ -67,6 +79,7 @@ func _build_environment() -> void:
 	sky.process_mode = Sky.PROCESS_MODE_QUALITY
 
 	var env := Environment.new()
+	environment = env
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
@@ -104,6 +117,7 @@ func _build_environment() -> void:
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	sun.rotation_degrees = th["sun_rot"]
 	add_child(sun)
+	sun_light = sun
 
 	var fill := DirectionalLight3D.new()
 	fill.light_color = Color(0.45, 0.5, 1.0)

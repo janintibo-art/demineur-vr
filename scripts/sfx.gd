@@ -17,6 +17,9 @@ func _ready() -> void:
 	sounds["drapeau"] = _make_flag()
 	sounds["victoire"] = _make_win()
 	sounds["feu_artifice"] = _make_firework()
+	sounds["tonnerre"] = _make_thunder()
+	sounds["pluie"] = _make_rain()
+	sounds["vent"] = _make_wind()
 
 
 func play(name: String, pos: Vector3, volume_db: float = 0.0, pitch: float = 1.0) -> AudioStreamPlayer3D:
@@ -155,3 +158,70 @@ func _make_firework() -> AudioStreamWAV:
 		var crackle := _rng.randf_range(-1.0, 1.0) if _rng.randf() < 0.03 * exp(-t * 2.0) else 0.0
 		s[i] = pop * 0.8 + crackle * 0.6
 	return _wav(s)
+
+
+## Tonnerre : un craquement puis un long grondement grave.
+func _make_thunder() -> AudioStreamWAV:
+	var n := int(4.5 * RATE)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	var lp := 0.0
+	var lp2 := 0.0
+	var hp_prev := 0.0
+	for i in n:
+		var t := float(i) / RATE
+		var noise := _rng.randf_range(-1.0, 1.0)
+		lp += (noise - lp) * 0.04
+		lp2 += (lp - lp2) * 0.05
+		var rumble := lp2 * 9.0 * (0.6 + 0.4 * sin(t * 7.0) * sin(t * 2.3))
+		var crack := (noise - hp_prev) * 0.5 * exp(-t * 9.0)
+		hp_prev = noise
+		var env := minf(1.0, t * 30.0) * exp(-t * 0.8)
+		s[i] = (rumble + crack) * env
+	return _wav(s)
+
+
+## Pluie : bruit doux et regulier, en boucle.
+func _make_rain() -> AudioStreamWAV:
+	var n := int(2.0 * RATE)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	var lp := 0.0
+	var prev := 0.0
+	for i in n:
+		var noise := _rng.randf_range(-1.0, 1.0)
+		lp += (noise - lp) * 0.35
+		var hp := lp - prev
+		prev = lp
+		var drop := 0.0
+		if _rng.randf() < 0.004:
+			drop = _rng.randf_range(-0.6, 0.6)
+		s[i] = hp * 0.9 + lp * 0.15 + drop
+	# fondu aux bords pour une boucle sans clic
+	for i in 400:
+		var k := float(i) / 400.0
+		s[i] *= k
+		s[n - 1 - i] *= k
+	return _wav(s, true)
+
+
+## Vent : souffle grave qui monte et descend, en boucle.
+func _make_wind() -> AudioStreamWAV:
+	var dur := 4.0
+	var n := int(dur * RATE)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	var lp := 0.0
+	var lp2 := 0.0
+	for i in n:
+		var t := float(i) / RATE
+		var gust := 0.55 + 0.45 * sin(TAU * t / dur) * sin(TAU * 2.0 * t / dur + 1.0)
+		var cutoff := 0.01 + 0.03 * gust
+		lp += (_rng.randf_range(-1.0, 1.0) - lp) * cutoff
+		lp2 += (lp - lp2) * cutoff
+		s[i] = lp2 * 14.0 * gust
+	for i in 600:
+		var k := float(i) / 600.0
+		s[i] *= k
+		s[n - 1 - i] *= k
+	return _wav(s, true)
